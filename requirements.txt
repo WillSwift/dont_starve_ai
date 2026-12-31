@@ -1,0 +1,2 @@
+mss==10.2.0
+PyAudioWPatch==0.2.12.9

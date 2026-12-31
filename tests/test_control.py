@@ -1,0 +1,248 @@
+from dataclasses import dataclass
+
+import pytest
+
+from dontstarve_ai.capture import Frame
+from dontstarve_ai.control import Approval, Guard, Request, normalize_desktop, preview_to_client
+from dontstarve_ai.windows import Binding, Geometry, Identity, Rect, WindowUnavailable
+
+
+@dataclass
+class Clock:
+    time: float = 1.0
+
+    def __call__(self):
+        return self.time
+
+
+class FakeBackend:
+    def __init__(self):
+        self.identity_value = Identity(4, 5, 6, r"C:\Steam\dontstarve_steam.exe", 7)
+        self.geometry = Geometry(Rect(-40, 30, 160, 130), 125)
+        self.reason = None
+        self.events = []
+        self.misroute = False
+        self.physical = False
+        self.owned = True
+        self.success = True
+        self.lose_on_move = False
+        self.has_keyboard_focus = True
+
+    def identity(self, hwnd):
+        return self.identity_value
+
+    def visible_geometry(self, hwnd):
+        if self.reason:
+            raise WindowUnavailable(self.reason)
+        return self.geometry
+
+    def hits(self, hwnd, x, y):
+        return not self.misroute
+
+    def keyboard_target(self, identity):
+        return self.has_keyboard_focus
+
+    def move(self, x, y):
+        self.events.append(("move", x, y))
+        self.point = x, y
+        if self.lose_on_move:
+            self.reason = "not_foreground"
+        return self.success
+
+    def cursor_at(self, x, y):
+        return self.point == (x, y)
+
+    def down(self, key):
+        return self.physical
+
+    def owns(self, kind, key):
+        return self.owned
+
+    def press(self, kind, key):
+        self.events.append(("down", kind, key))
+        return self.success
+
+    def release(self, kind, key):
+        self.events.append(("up", kind, key))
+        return self.success
+
+
+@pytest.fixture
+def control():
+    backend = FakeBackend()
+    binding = Binding(backend, backend.identity_value)
+    clock = Clock()
+    records = []
+    guard = Guard(binding, backend, lambda *args, **kw: records.append((args, kw)), clock,
+                  holds_validated=True)
+    frame = Frame("frame", binding.inspect(), 1.0, 1.0, b"")
+    guard.beat(clock(), frame)
+    return clock, backend, guard, frame, records
+
+
+def arm(guard, action="tap", **fields):
+    assert guard.arm(Approval(action, 2.0, **fields), confirmed=True, hotkey_ready=True)
+
+
+def test_default_observes_without_sending(control):
+    _, backend, guard, frame, records = control
+    assert not guard.execute(Request("one", "tap", frame, 1.5, key=65))
+    assert backend.events == []
+    assert records[-1][0] == ("input_result", "rejected")
+
+
+@pytest.mark.parametrize("confirmed, hotkey", [(False, True), (True, False)])
+def test_confirm_and_ready_required(control, confirmed, hotkey):
+    _, backend, guard, _, _ = control
+    assert not guard.arm(Approval("tap", 2.0, key=65), confirmed=confirmed, hotkey_ready=hotkey)
+    assert guard.state == "observe" and backend.events == []
+
+
+def test_tap_and_no_replay(control):
+    _, backend, guard, frame, _ = control
+    arm(guard, key=65)
+    request = Request("one", "tap", frame, 1.5, key=65)
+    assert guard.execute(request)
+    assert not guard.execute(request)
+    assert backend.events == [("down", "key", 65), ("up", "key", 65)]
+
+
+@pytest.mark.parametrize("reason", ["not_foreground", "window_occluded"])
+def test_visibility_change_locks_without_backend_calls(control, reason):
+    _, backend, guard, frame, _ = control
+    arm(guard, key=65)
+    backend.reason = reason
+    assert not guard.execute(Request("one", "tap", frame, 1.5, key=65))
+    assert backend.events == [] and guard.state == "locked"
+
+
+def test_stale_frame_locks_even_with_heartbeat(control):
+    clock, backend, guard, frame, _ = control
+    arm(guard, key=65)
+    clock.time += 0.51
+    guard.beat(clock(), frame)
+    assert not guard.execute(Request("one", "tap", frame, 1.7, key=65))
+    assert backend.events == [] and guard.state == "locked"
+
+
+def test_click_moves_then_revalidates(control):
+    _, backend, guard, frame, _ = control
+    arm(guard, "click", point=(0, 0))
+    backend.lose_on_move = True
+    assert not guard.execute(Request("one", "click", frame, 1.3, x=0, y=0))
+    assert backend.events == [("move", -40, 30)]
+
+
+@pytest.mark.parametrize("point, misroute", [((200, 0), False), ((10, 10), True)])
+def test_invalid_click_never_moves(control, point, misroute):
+    _, backend, guard, frame, _ = control
+    arm(guard, "click", point=point)
+    backend.misroute = misroute
+    assert not guard.execute(Request("one", "click", frame, 1.3, x=point[0], y=point[1]))
+    assert backend.events == []
+
+
+def test_geometry_change_stops_before_input(control):
+    _, backend, guard, frame, _ = control
+    arm(guard, key=65)
+    backend.geometry = Geometry(Rect(-39, 30, 161, 130), 125)
+    assert not guard.execute(Request("one", "tap", frame, 1.3, key=65))
+    assert backend.events == []
+
+
+def test_hold_expires_and_clears_owned_key(control):
+    clock, backend, guard, frame, _ = control
+    arm(guard, "hold", key=65, hold_ms=200)
+    assert guard.execute(Request("one", "hold", frame, 1.4, key=65, hold_ms=200))
+    assert guard.held
+    clock.time = 1.25
+    guard.tick()
+    assert backend.events == [("down", "key", 65), ("up", "key", 65)]
+    assert guard.held is None
+
+
+def test_real_hold_gate(control):
+    _, backend, guard, frame, _ = control
+    guard.holds_validated = False
+    arm(guard, "hold", key=65, hold_ms=200)
+    assert not guard.execute(Request("one", "hold", frame, 1.4, key=65, hold_ms=200))
+    assert backend.events == []
+
+
+def test_physical_key_not_taken(control):
+    _, backend, guard, frame, _ = control
+    arm(guard, key=65)
+    backend.physical = True
+    assert not guard.execute(Request("one", "tap", frame, 1.4, key=65))
+    assert backend.events == []
+
+
+def test_foreground_without_keyboard_focus_never_sends(control):
+    _, backend, guard, frame, _ = control
+    arm(guard, key=65)
+    backend.has_keyboard_focus = False
+    assert not guard.execute(Request("one", "tap", frame, 1.4, key=65))
+    assert backend.events == []
+
+
+def test_short_write_has_no_invented_owned_key(control):
+    _, backend, guard, frame, _ = control
+    arm(guard, key=65)
+    backend.success = False
+    assert not guard.execute(Request("one", "tap", frame, 1.4, key=65))
+    assert guard.held is None
+
+
+def test_stop_with_focus_releases_owned_key(control):
+    clock, backend, guard, frame, records = control
+    arm(guard, "hold", key=65, hold_ms=400)
+    assert guard.execute(Request("one", "hold", frame, 1.4, key=65, hold_ms=400))
+    guard.stop("emergency_stop", received=clock())
+    assert guard.held is None and guard.state == "locked"
+    assert backend.events[-1] == ("up", "key", 65)
+    assert any(item[0] == ("emergency_stop", "blocked") for item in records)
+
+
+def test_stop_without_focus_reports_unconfirmed_and_never_sends_up(control):
+    _, backend, guard, frame, records = control
+    arm(guard, "hold", key=65, hold_ms=400)
+    assert guard.execute(Request("one", "hold", frame, 1.4, key=65, hold_ms=400))
+    backend.reason = "not_foreground"
+    guard.stop("parent_exited")
+    assert guard.state == "locked" and guard.held
+    assert backend.events == [("down", "key", 65)]
+    assert records[-1][0] == ("input_release", "unconfirmed")
+    assert not guard.reset(confirmed=True)
+
+
+def test_heartbeat_at_limit_locks(control):
+    clock, backend, guard, _, _ = control
+    arm(guard, key=65)
+    clock.time = 1.5
+    guard.tick()
+    assert guard.state == "locked"
+    assert backend.events == []
+
+
+def test_journal_error_denies_real_output(control):
+    _, backend, guard, frame, _ = control
+    arm(guard, key=65)
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    guard.journal = broken
+    assert not guard.execute(Request("one", "tap", frame, 1.4, key=65))
+    assert guard.state == "locked" and backend.events == []
+
+
+def test_desktop_and_preview_edges():
+    image = Rect(10, 20, 110, 70)
+    assert preview_to_client(10, 20, image, 200, 100) == (0, 0)
+    assert preview_to_client(109, 69, image, 200, 100) == (198, 98)
+    with pytest.raises(ValueError):
+        preview_to_client(110, 69, image, 200, 100)
+    desktop = Rect(-1920, 0, 1920, 1080)
+    for x, y in [(-1920, 0), (1919, 1079), (-1, 100), (0, 500)]:
+        nx, ny = normalize_desktop(x, y, desktop)
+        assert (nx * desktop.width // 65536 + desktop.left, ny * desktop.height // 65536) == (x, y)

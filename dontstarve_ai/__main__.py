@@ -1,0 +1,303 @@
+"""命令行入口。默认只执行 Windows 窗口枚举。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from dataclasses import asdict
+from pathlib import Path
+from time import monotonic, sleep
+from uuid import uuid4
+
+from .capture import Capture, MSSCapture
+from .diagnostics import Benchmark, Journal, WorkingSet, write_input_report
+from .windows import Binding, WindowUnavailable, WinWindows
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="饥荒巨人国观察与受控输入工具")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("windows", help="列出可确认身份的单机版窗口")
+    commands.add_parser("audio-devices", help="列出 WASAPI Loopback 端点")
+    observe = commands.add_parser("observe", help="仅观察已明确选择的窗口")
+    observe.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
+    observe.add_argument("--audio-device", type=int)
+    observe.add_argument("--preview", action="store_true")
+    observe.add_argument("--save", action="store_true", help="从采集开始后保存第一个有效帧")
+    observe.add_argument("--delay", type=int, default=5, help="启动采集前的手动切换窗口时间")
+    observe.add_argument("--seconds", type=int, default=60)
+    observe.add_argument("--game-version", default="unknown")
+    test = commands.add_parser("input-test", help="仅供取得单独授权后的单次键鼠测试")
+    test.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
+    action = test.add_mutually_exclusive_group(required=True)
+    action.add_argument("--click", type=int, nargs=2, metavar=("X", "Y"))
+    action.add_argument("--tap", choices=("W", "A", "S", "D"))
+    args = parser.parse_args(argv)
+    if args.command == "observe" and (
+        not 0 <= args.delay <= 60 or not 1 <= args.seconds <= 3600
+    ):
+        parser.error("观察时长范围为 1 至 3600 秒，启动等待范围为 0 至 60 秒。")
+    return args
+
+
+def select_window(windows, hwnd):
+    candidate = next((candidate for candidate in windows.candidates() if candidate.identity.hwnd == hwnd), None)
+    if candidate is None:
+        raise WindowUnavailable("找不到可由进程身份确认的单机版窗口")
+    return candidate
+
+
+class Preview:
+    def __init__(self):
+        import tkinter as tk
+
+        self.tk = tk
+        self.root = tk.Tk()
+        self.root.title("饥荒画面观察")
+        self.status = tk.StringVar(master=self.root, value="等待游戏前台")
+        self.image = tk.Label(self.root)
+        self.image.pack()
+        tk.Label(self.root, textvariable=self.status).pack()
+        self.running = True
+        self.save_at: float | None = None
+        tk.Button(self.root, text="三秒后保存截图", command=self.schedule_save).pack()
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.bitmap = None
+        self.root.update()
+
+    def schedule_save(self):
+        self.save_at = monotonic() + 3
+
+    def update(self, frame, status, audio_status):
+        if not self.running:
+            return
+        if frame is None:
+            self.image.configure(image="")
+            self.bitmap = None
+            self.status.set(f"暂停或失败 · {status} · {audio_status}")
+        else:
+            rect = frame.snapshot.geometry.desktop_rect
+            ppm = f"P6\n{rect.width} {rect.height}\n255\n".encode("ascii") + frame.rgb
+            bitmap = self.tk.PhotoImage(master=self.root, data=ppm, format="PPM")
+            divisor = max(1, (rect.width + 479) // 480, (rect.height + 269) // 270)
+            self.bitmap = bitmap.subsample(divisor, divisor) if divisor > 1 else bitmap
+            self.image.configure(image=self.bitmap)
+            self.status.set(f"实时画面 · {rect.width}×{rect.height} · {audio_status}")
+        if self.save_at is not None:
+            self.status.set(f"{self.status.get()} · 已安排截图，请切回游戏")
+        self.root.update()
+
+    def close(self):
+        self.running = False
+
+    def destroy(self):
+        self.root.destroy()
+
+
+def _new_journal():
+    run_id = uuid4().hex
+    return Journal(Path("runs") / run_id, run_id=run_id)
+
+
+def observe(args, windows, candidate) -> int:
+    from .audio import Loopback
+
+    journal = _new_journal()
+    print(f"观察模式 · 输出 {journal.directory.resolve()}")
+    journal("run", "started", hwnd=candidate.identity.hwnd, pid=candidate.identity.pid,
+            video_backend="mss", game_version=args.game_version)
+    preview = sound = backend = None
+    endpoint = None
+    status = "音频未选择"
+    audio_failed = False
+    save_first = args.save
+    dropped = discontinuities = audio_blocks = silent_blocks = 0
+    last_snapshot = None
+    completed = False
+    try:
+        if args.preview:
+            preview = Preview()
+        print(f"请切回并完整显示游戏窗口。{args.delay} 秒后开始采集。")
+        sleep(args.delay)
+        if args.audio_device is not None:
+            try:
+                sound = Loopback()
+                endpoint = sound.open(args.audio_device)
+                status = "音频等待数据 · 系统混音"
+                journal("audio", "opened", endpoint=asdict(endpoint), source="endpoint_mix",
+                        clock_method="callback_monotonic_minus_block_duration")
+            except (OSError, ValueError, RuntimeError) as error:
+                if sound:
+                    sound.close()
+                    sound = None
+                audio_failed = True
+                status = "音频端点不可用"
+                journal("audio", "failed", reason=str(error))
+        backend = MSSCapture()
+        capture = Capture(Binding(windows, candidate.identity), backend.grab)
+        memory = WorkingSet()
+        benchmark = Benchmark()
+        next_frame = next_preview = next_memory = next_audio = benchmark.start
+        previous_status = None
+        while monotonic() - benchmark.start < args.seconds and (preview is None or preview.running):
+            now = monotonic()
+            if now >= next_frame:
+                frame = capture.sample()
+                benchmark.frame(frame)
+                next_frame = max(next_frame + 0.125, now)
+                if frame is not None:
+                    last_snapshot = frame.snapshot
+                if capture.status != previous_status:
+                    journal("capture", capture.status, frame_id=frame.id if frame else None)
+                    previous_status = capture.status
+                save_due = preview and preview.save_at is not None and now >= preview.save_at
+                if save_due or (save_first and frame):
+                    if preview:
+                        preview.save_at = None
+                    save_first = False
+                    try:
+                        saved = capture.save(journal.directory)
+                    except (OSError, WindowUnavailable) as error:
+                        print(f"截图未保存 · {error}", file=sys.stderr)
+                        journal("screenshot", "failed", reason=str(error))
+                    else:
+                        journal("screenshot", "saved", frame_id=frame.id, path=str(saved))
+            if sound and now >= next_audio:
+                next_audio = now + 0.1
+                try:
+                    blocks = sound.read()
+                    audio_blocks += len(blocks)
+                    silent_blocks += sum(block.silent for block in blocks)
+                    dropped, discontinuities = sound.buffer.counters()
+                    if blocks:
+                        status = "音频静音 · 系统混音" if all(block.silent for block in blocks) else "音频采集中 · 系统混音"
+                    else:
+                        status = "音频无新数据 · 系统混音"
+                except (OSError, ValueError, RuntimeError) as error:
+                    audio_failed = True
+                    journal("audio", "interrupted", reason=str(error))
+                    sound.close()
+                    sound = None
+                    status = "音频中断 · 需重选端点"
+            if preview and now >= next_preview:
+                preview.update(capture.latest, capture.status, status)
+                next_preview = now + 0.2
+            if now >= next_memory:
+                benchmark.working(memory())
+                next_memory = now + 1
+            sleep(0.01)
+        completed = monotonic() - benchmark.start >= args.seconds
+        if save_first:
+            journal("screenshot", "failed", reason="no_current_frame")
+        report = benchmark.report(
+            acceptance_eligible=bool(
+                completed and args.seconds >= 600 and args.preview and endpoint and not audio_failed
+                and last_snapshot and last_snapshot.geometry.desktop_rect.width == 1280
+                and last_snapshot.geometry.desktop_rect.height == 720
+                and args.game_version != "unknown" and audio_blocks
+            ),
+            game_version=args.game_version,
+            logical_cpus=os.cpu_count(),
+            window_mode="foreground_window",
+            display=asdict(last_snapshot.geometry) if last_snapshot else None,
+            capture_backend="mss", preview=bool(preview),
+            endpoint=asdict(endpoint) if endpoint else None, audio_failed=audio_failed,
+            audio_blocks=audio_blocks, silent_blocks=silent_blocks, dropped_audio=dropped,
+            audio_discontinuities=discontinuities, completed=completed,
+            evidence=str(journal.path),
+        )
+        (journal.directory / "report.json").write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        journal("run", "finished", completed=completed)
+        return 0 if benchmark.valid else 1
+    finally:
+        if sound:
+            sound.close()
+        if backend:
+            backend.close()
+        if preview:
+            preview.destroy()
+
+
+def input_test(args, windows, candidate) -> int:
+    from .control import Approval, Request
+    from .worker import InputTest
+
+    point = tuple(args.click) if args.click else None
+    key = ord(args.tap) if args.tap else None
+    action = "click" if point else "tap"
+    print(f"将测试 HWND {candidate.identity.hwnd:#x} · {candidate.title}")
+    print(f"仅执行一次 {action} {point or args.tap}，启动后最多等待 12 秒。")
+    print("请先取得本次实际输入授权。全局急停 Ctrl+Alt+F10。")
+    if input("已有授权且同意启用时输入 ENABLE：").strip() != "ENABLE":
+        return 1
+    journal = _new_journal()
+    approval = Approval(action, monotonic() + 12, key=key, point=point)
+    backend = MSSCapture()
+    try:
+        worker = InputTest(candidate.identity, approval, journal)
+        try:
+            target = Capture(Binding(windows, candidate.identity), backend.grab)
+            print("请手动切回游戏，并在接下来的测试中保持焦点和鼠标位置稳定。")
+            ready = dispatched = False
+            after = monotonic() + 3
+            while monotonic() < approval.expires:
+                for result, reason in worker.responses():
+                    if result == "ready":
+                        ready = True
+                    else:
+                        print(f"输入测试 {result} · {reason} · {journal.directory}")
+                        return 0 if result == "sent" else 1
+                if worker.worker.exitcode is not None:
+                    return 1
+                frame = target.sample()
+                if ready and not dispatched and frame and monotonic() >= after:
+                    now = monotonic()
+                    request = Request(uuid4().hex, action, frame, now + 0.25, key=key,
+                                      x=point[0] if point else None, y=point[1] if point else None,
+                                      created=now)
+                    worker.update(frame, request)
+                    dispatched = True
+                sleep(0.1)
+            print("测试时限结束。")
+            return 1
+        finally:
+            worker.close()
+            if worker.worker.exitcode is not None:
+                write_input_report(journal)
+    finally:
+        backend.close()
+
+
+def main(argv=None, *, windows_factory=WinWindows) -> int:
+    args = parse_args(argv)
+    try:
+        if args.command == "audio-devices":
+            from .audio import Loopback
+
+            sound = Loopback()
+            try:
+                print(json.dumps([asdict(item) for item in sound.endpoints()], ensure_ascii=False))
+            finally:
+                sound.close()
+            return 0
+        windows = windows_factory()
+        if args.command in (None, "windows"):
+            print(json.dumps([asdict(item) for item in windows.candidates()], ensure_ascii=False))
+            return 0
+        target = select_window(windows, args.hwnd)
+        if args.command == "observe":
+            return observe(args, windows, target)
+        return input_test(args, windows, target)
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, RuntimeError, ValueError, EOFError, ImportError) as error:
+        print(f"运行失败 · {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
