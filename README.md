@@ -71,6 +71,10 @@ openspec list --specs
 
 使用 `task-replay` 从只读视觉轨迹验证库存、资源定位、采集和制作意图。三次合成开局与本机验收要求见 [V0.4 复现记录](docs/v0.4-task-replay.md)。
 
+## V0.5 离线生存回放
+
+使用 `survival-replay` 核对食物、照明和可见出口的调度，以及前三夜的证据。见 [V0.5 复现记录](docs/v0.5-survival-replay.md)。
+
 ## 项目导航
 
 - [开发规则与安全边界](AGENTS.md)

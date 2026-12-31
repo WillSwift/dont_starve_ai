@@ -70,7 +70,7 @@ def pick_resource(
     return PlannedAction("gather", resource.id, intent, box), "gather"
 
 
-def craft_tool(catalog: Catalog, recipe: Recipe, inventory: Inventory, sample: Sample) -> tuple[PlannedAction | None, str]:
+def craft_item(catalog: Catalog, recipe: Recipe, inventory: Inventory, sample: Sample) -> tuple[PlannedAction | None, str]:
     field = f"craft.{recipe.id}"
     availability = sample.fields.get(field)
     if availability != "available":

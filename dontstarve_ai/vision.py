@@ -21,7 +21,11 @@ from .windows import Rect
 MAX_PIXELS = 3840 * 2160
 MAX_PNG_BYTES = 32 * 1024 * 1024
 MAX_SEARCH_PIXELS = 8_000_000
-HUD_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity"})
+HUD_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity", "hud.hand", "nav.area"})
+SURVIVAL_LABELS = {
+    "world.light": frozenset({"lit", "dark"}),
+    **{f"nav.{direction}": frozenset({"open", "blocked"}) for direction in ("north", "east", "south", "west")},
+}
 FIELD_PATTERN = re.compile(r"(?:inventory\.(?:0[1-9]|1[0-9]|20)|(?:resource|craft)\.[a-z][a-z0-9_]{0,39})")
 LABEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -118,7 +122,9 @@ def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, in
     if not isinstance(row, dict):
         raise ValueError("每个视觉区域需要一个 JSON 对象")
     field = row.get("field")
-    if not isinstance(field, str) or (field not in HUD_FIELDS and not FIELD_PATTERN.fullmatch(field)):
+    if not isinstance(field, str) or (
+        field not in HUD_FIELDS and field not in SURVIVAL_LABELS and not FIELD_PATTERN.fullmatch(field)
+    ):
         raise ValueError(f"未知视觉字段 · {field}")
     box = Rect(*_numbers(row.get("roi"), 4, f"{field}.roi"))
     if not bounds.encloses(box):
@@ -144,6 +150,8 @@ def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, in
             raise ValueError(f"画面资源使用 present 标签 · {field}")
         if field.startswith("craft.") and value not in {"available", "blocked"}:
             raise ValueError(f"制作状态使用 available 或 blocked 标签 · {field}")
+        if field in SURVIVAL_LABELS and value not in SURVIVAL_LABELS[field]:
+            raise ValueError(f"无效生存状态标签 · {field}={value}")
         if not isinstance(session, str) or not session.strip() or len(session) > 120:
             raise ValueError(f"模板需要有效的采集会话标识 · {field}")
         rgb = read_png(

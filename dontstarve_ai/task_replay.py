@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .action_replay import ActionReplay, Event, SampleOrder, trace_events
-from .harvest import PlannedAction, craft_tool, pick_resource, project, target_field
+from .harvest import PlannedAction, craft_item, pick_resource, project, target_field
 from .inventory import Inventory
 from .planning_knowledge import Catalog, Recipe
 from .visual_state import MAX_FRAME_AGE
@@ -101,7 +101,7 @@ class TaskReplay:
         if missing:
             plan, reason = pick_resource(self.catalog, self.inventory, projected, missing)
         else:
-            plan, reason = craft_tool(self.catalog, self.recipe, self.inventory, projected)
+            plan, reason = craft_item(self.catalog, self.recipe, self.inventory, projected)
         if plan is None:
             self._wait(event.at, reason)
             return

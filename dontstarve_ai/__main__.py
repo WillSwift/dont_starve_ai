@@ -61,6 +61,11 @@ def parse_args(argv=None):
     task.add_argument("--trace", type=Path, required=True, help="视觉轨迹 JSONL")
     task.add_argument("--recipe", required=True)
     task.add_argument("--slots", type=int, choices=range(1, 21), required=True, help="完整可见库存格数量")
+    survival = commands.add_parser("survival-replay", help="离线回放探索、补给和三夜照明")
+    survival.add_argument("--catalog", type=Path, required=True, help="合成资源与配方目录")
+    survival.add_argument("--policy", type=Path, required=True, help="合成生存策略和相邻区域")
+    survival.add_argument("--trace", type=Path, required=True, help="视觉轨迹 JSONL")
+    survival.add_argument("--slots", type=int, choices=range(1, 21), required=True, help="完整可见库存格数量")
     test = commands.add_parser("input-test", help="仅供取得单独授权后的单次键鼠测试")
     test.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
     action = test.add_mutually_exclusive_group(required=True)
@@ -338,6 +343,10 @@ def input_test(args, windows, candidate) -> int:
 def main(argv=None, *, windows_factory=WinWindows) -> int:
     args = parse_args(argv)
     try:
+        if args.command == "survival-replay":
+            from .survival_replay import survival_cli
+
+            return survival_cli(args.catalog, args.policy, args.trace, slot_count=args.slots)
         if args.command == "task-replay":
             from .task_replay import task_cli
 
