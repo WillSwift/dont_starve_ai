@@ -37,6 +37,10 @@ def parse_args(argv=None):
     evaluate = commands.add_parser("vision-evaluate", help="使用独立标注集评估 HUD 和资源识别")
     evaluate.add_argument("--profile", type=Path, required=True)
     evaluate.add_argument("--manifest", type=Path, required=True)
+    replay = commands.add_parser("action-replay", help="根据视觉 JSONL 离线回放动作意图")
+    replay.add_argument("--intent", type=Path, required=True)
+    replay.add_argument("--trace", type=Path, required=True)
+    replay.add_argument("--start-frame", help="从指定视觉帧开始寻找动作前提")
     test = commands.add_parser("input-test", help="仅供取得单独授权后的单次键鼠测试")
     test.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
     action = test.add_mutually_exclusive_group(required=True)
@@ -293,6 +297,10 @@ def input_test(args, windows, candidate) -> int:
 def main(argv=None, *, windows_factory=WinWindows) -> int:
     args = parse_args(argv)
     try:
+        if args.command == "action-replay":
+            from .action_replay import replay_cli
+
+            return replay_cli(args.intent, args.trace, start_frame=args.start_frame)
         if args.command == "vision-inspect":
             from .vision_runtime import inspect_png
 

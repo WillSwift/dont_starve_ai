@@ -63,6 +63,10 @@ openspec list --specs
 | `hotkey` | 由操作员按窗口提示按下并松开 Ctrl+Alt+F10 共 20 次。关闭窗口可中止。 |
 | `cleanup-key`、`cleanup-mouse` | 真实 A 键或左键按下后立即触发异常清理，每类 10 次。须单独授权并按提示确认，急停为 Ctrl+Alt+F10。 |
 
+## V0.3 离线回放
+
+`action-replay` 使用只读视觉日志复查动作前提、预期效果、新帧确认、超时及有限重试。使用方法见 [V0.3 离线动作回放](docs/v0.3-replay.md)。
+
 ## 项目导航
 
 - [开发规则与安全边界](AGENTS.md)

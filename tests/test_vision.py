@@ -9,7 +9,7 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 np = pytest.importorskip("numpy")
 
-from dontstarve_ai import __main__ as cli, vision_runtime
+from dontstarve_ai import __main__ as cli, diagnostics, vision_runtime
 from dontstarve_ai.capture import Capture
 from dontstarve_ai.diagnostics import Benchmark
 from dontstarve_ai.vision import VisionProfile, read_png
@@ -229,7 +229,7 @@ def test_png_inspect_cli_exports_overlay_and_never_opens_windows(tmp_path, profi
     assert not np.array_equal(read_png(Path(report["overlay"])), rgb)
 
 
-def test_observe_cli_only_reads_capture_and_clears_on_focus_loss(tmp_path, profile_path, monkeypatch):
+def test_observe_cli_clears_on_focus_loss_and_replay_stops(tmp_path, profile_path, monkeypatch, capsys):
     now = [0.0]
     hwnd = 16
     identity = Identity(hwnd, 20, 1, "dontstarve_steam.exe", 30)
@@ -265,6 +265,7 @@ def test_observe_cli_only_reads_capture_and_clears_on_focus_loss(tmp_path, profi
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "monotonic", clock)
+    monkeypatch.setattr(diagnostics, "monotonic", clock)
     monkeypatch.setattr(cli, "sleep", sleep)
     monkeypatch.setattr(cli, "MSSCapture", FakeGrab)
     monkeypatch.setattr(cli, "Capture", partial(Capture, clock=clock))
@@ -287,3 +288,15 @@ def test_observe_cli_only_reads_capture_and_clears_on_focus_loss(tmp_path, profi
     assert all("input" not in row["event"] for row in records)
     report = json.loads((directory / "report.json").read_text())
     assert report["vision"]["processed_frames"] >= 2
+
+    intent = tmp_path / "intent.json"
+    write_json(intent, {
+        "version": 1, "intent": "wait_for_dusk",
+        "preconditions": {"hud.phase": "day"}, "expected": {"hud.phase": "dusk"},
+        "timeout_seconds": 1, "max_retries": 1,
+    })
+    capsys.readouterr()
+    assert cli.main(["action-replay", "--intent", str(intent), "--trace", str(directory / "observe.jsonl")]) == 2
+    replay = json.loads(capsys.readouterr().out)
+    assert replay["reason"] == "visual_state_lost"
+    assert replay["events"][0]["frame_id"] == rows[first_loss - 2]["frame_id"]
