@@ -67,6 +67,10 @@ openspec list --specs
 
 `action-replay` 使用只读视觉日志复查动作前提、预期效果、新帧确认、超时及有限重试。使用方法见 [V0.3 离线动作回放](docs/v0.3-replay.md)。
 
+## V0.4 离线资源采集与制作
+
+使用 `task-replay` 从只读视觉轨迹验证库存、资源定位、采集和制作意图。三次合成开局与本机验收要求见 [V0.4 复现记录](docs/v0.4-task-replay.md)。
+
 ## 项目导航
 
 - [开发规则与安全边界](AGENTS.md)

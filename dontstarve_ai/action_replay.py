@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from math import isfinite
 from pathlib import Path
 
 from .visual_state import MAX_FRAME_AGE, valid_confidence
+from .windows import Rect
 
 
 def _seconds(value, label: str) -> float:
@@ -60,6 +61,7 @@ class Sample:
     frame_id: str
     observed_at: float
     fields: dict[str, str | None]
+    boxes: dict[str, Rect] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -82,10 +84,11 @@ def trace_events(path: Path):
                     raise ValueError("每行需要一个 JSON 对象")
                 event = data.get("event")
                 status = data.get("result")
-                if event == "vision" and status != "configured":
-                    relevant = True
-                else:
-                    relevant = event == "tick" or (event == "run" and status == "finished")
+                safety_stop = event == "safety" and status == "stopped"
+                relevant = (
+                    safety_stop or (event == "vision" and status != "configured")
+                    or event == "tick" or (event == "run" and status == "finished")
+                )
                 if not relevant:
                     continue
                 at = _seconds(data.get("monotonic"), "monotonic")
@@ -97,7 +100,10 @@ def trace_events(path: Path):
                     if not isinstance(row_run, str) or not row_run or (run_id is not None and run_id != row_run):
                         raise ValueError("回放只能包含一次观察运行")
                     run_id = row_run
-                if event != "vision":
+                if safety_stop:
+                    reason = data.get("reason")
+                    yield Event(at, lost=reason if isinstance(reason, str) and reason else "safety_stop")
+                elif event != "vision":
                     yield Event(at)
                 elif status == "observed":
                     yield Event(at, sample=_sample(data))
@@ -117,7 +123,7 @@ def _sample(data: dict) -> Sample:
     fields = data.get("fields")
     if not isinstance(fields, dict):
         raise ValueError("视觉事件缺少 fields")
-    values = {}
+    values, boxes = {}, {}
     for field, item in fields.items():
         if not isinstance(item, dict) or "value" not in item:
             raise ValueError(f"视觉观测缺少字段值 · {field}")
@@ -127,7 +133,42 @@ def _sample(data: dict) -> Sample:
         # 早期手工轨迹仅声明匹配结果。带置信度的日志必须提供有效分数。
         valid = "confidence" not in item or valid_confidence(item["confidence"])
         values[field] = tag if valid and item.get("reason") == "matched" else None
-    return Sample(frame_id, observed_at, values)
+        box = _box(item.get("box")) if values[field] is not None else None
+        if box is not None:
+            boxes[field] = box
+    return Sample(frame_id, observed_at, values, boxes)
+
+
+def _box(data) -> Rect | None:
+    if not isinstance(data, dict):
+        return None
+    left, top, right, bottom = (data.get(key) for key in ("left", "top", "right", "bottom"))
+    if (
+        any(type(edge) is not int for edge in (left, top, right, bottom))
+        or not (0 <= left < right <= 4096 and 0 <= top < bottom <= 4096)
+    ):
+        return None
+    return Rect(left, top, right, bottom)
+
+
+class SampleOrder:
+    def __init__(self):
+        self.seen_frames: set[str] = set()
+        self.newest_capture = float("-inf")
+
+    def accept(self, event: Event) -> Sample | None:
+        if event.lost:
+            self.newest_capture = max(self.newest_capture, event.at)
+            return None
+        sample = event.sample
+        if sample is None or sample.frame_id in self.seen_frames:
+            return None
+        self.seen_frames.add(sample.frame_id)
+        if sample.observed_at <= self.newest_capture or not 0 <= event.at - sample.observed_at <= MAX_FRAME_AGE:
+            return None
+        self.newest_capture = sample.observed_at
+        return sample
+
 
 
 def _matches(fields: dict, conditions: dict) -> bool:
@@ -149,16 +190,13 @@ class ActionReplay:
         self.started = start_frame is None
         self.status = "waiting"
         self.attempt: Attempt | None = None
-        self.seen_frames: set[str] = set()
-        self.newest_capture = float("-inf")
+        self.sample_order = SampleOrder()
         self.events: list[dict] = []
 
     def consume(self, event: Event) -> None:
         if self.status in {"confirmed", "stopped"}:
             return
-        if event.lost:
-            self.newest_capture = max(self.newest_capture, event.at)
-        sample = self._fresh_sample(event)
+        sample = self.sample_order.accept(event)
         if not self.started:
             if sample is None or sample.frame_id != self.start_frame:
                 return
@@ -198,16 +236,6 @@ class ActionReplay:
                 self._stop(event.at, "preconditions_changed", frame_id=sample.frame_id)
             elif sample.observed_at >= attempt.deadline and self._eligible(sample):
                 self._issue(event.at, sample)
-
-    def _fresh_sample(self, event: Event) -> Sample | None:
-        sample = event.sample
-        if sample is None or sample.frame_id in self.seen_frames:
-            return None
-        self.seen_frames.add(sample.frame_id)
-        if sample.observed_at <= self.newest_capture or not 0 <= event.at - sample.observed_at <= MAX_FRAME_AGE:
-            return None
-        self.newest_capture = sample.observed_at
-        return sample
 
     def _eligible(self, sample: Sample) -> bool:
         return (

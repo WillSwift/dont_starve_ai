@@ -22,7 +22,7 @@ MAX_PIXELS = 3840 * 2160
 MAX_PNG_BYTES = 32 * 1024 * 1024
 MAX_SEARCH_PIXELS = 8_000_000
 HUD_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity"})
-FIELD_PATTERN = re.compile(r"(?:inventory\.(?:0[1-9]|1[0-9]|20)|resource\.[a-z][a-z0-9_]{0,31})")
+FIELD_PATTERN = re.compile(r"(?:inventory\.(?:0[1-9]|1[0-9]|20)|(?:resource|craft)\.[a-z][a-z0-9_]{0,39})")
 LABEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -142,6 +142,8 @@ def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, in
             raise ValueError("昼夜阶段标签须为 day、dusk 或 night")
         if field.startswith("resource.") and value != "present":
             raise ValueError(f"画面资源使用 present 标签 · {field}")
+        if field.startswith("craft.") and value not in {"available", "blocked"}:
+            raise ValueError(f"制作状态使用 available 或 blocked 标签 · {field}")
         if not isinstance(session, str) or not session.strip() or len(session) > 120:
             raise ValueError(f"模板需要有效的采集会话标识 · {field}")
         rgb = read_png(
