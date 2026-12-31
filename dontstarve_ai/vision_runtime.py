@@ -17,6 +17,9 @@ from .visual_state import StateTracker
 from .vision import VisionProfile, pixel_digest, read_png, write_overlay
 
 
+SAMPLE_INTERVAL = 0.25
+
+
 class LiveVision:
     def __init__(self, path: Path, journal: Journal, clock=monotonic):
         self.profile = VisionProfile(path)
@@ -26,6 +29,7 @@ class LiveVision:
         self.last_snapshot = None
         self.next_frame = float("-inf")
         self.latencies: list[float] = []
+        self.overruns = 0
         self.journal(
             "vision", "configured", profile_sha256=self.profile.fingerprint,
             fields=self.profile.fields, frame_size=[self.profile.width, self.profile.height],
@@ -39,31 +43,41 @@ class LiveVision:
             self.next_frame = float("-inf")
             return
 
+        if not self.tracker.accepts_time(frame.started, now):
+            self._current_state(now)
+            return
+        if now - frame.started > self.tracker.max_age:
+            self._invalidate(now, "stale", force=True, capture_frame_id=frame.id)
+            return
         if self.last_snapshot is not None and frame.snapshot != self.last_snapshot:
-            self._invalidate(frame.started, "capture_geometry_changed")
-            self.next_frame = now + 0.25
+            self._invalidate(now, "capture_geometry_changed")
+            self.next_frame = now + SAMPLE_INTERVAL
         self.last_snapshot = frame.snapshot
 
         if now < self.next_frame:
-            before = self.tracker.frame
-            state = self.tracker.snapshot(now)
-            if before is not None and state.status == "stale":
-                self.journal("vision", state.status, **_state_details(state))
+            self._current_state(now)
             return
 
-        self.next_frame = now + 0.25
+        self.next_frame = now + SAMPLE_INTERVAL
         size = frame.snapshot.geometry.desktop_rect
         rgb = np.frombuffer(frame.rgb, dtype=np.uint8).reshape(size.height, size.width, 3)
         try:
             result = self.profile.inspect(rgb, frame_id=frame.id, observed_at=frame.started, source="capture")
         except cv2.error as error:
-            self._invalidate(self.clock(), "vision_failed", force=True, error=str(error))
+            finished = self.clock()
+            self.next_frame = finished + SAMPLE_INTERVAL
+            self._invalidate(finished, "vision_failed", force=True, error=str(error))
             return
 
         finished = self.clock()
         duration = finished - now
         self.latencies.append(duration)
-        self.tracker.ingest(result, now=finished)
+        if duration >= SAMPLE_INTERVAL:
+            self.overruns += 1
+            self.next_frame = finished + SAMPLE_INTERVAL
+        if not self.tracker.ingest(result, now=finished):
+            self._invalidate(finished, "stale", force=True, capture_frame_id=frame.id, processing_ms=1000 * duration)
+            return
         state = self.tracker.snapshot(finished)
         self.journal(
             "vision", state.status, processing_ms=1000 * duration, capture_frame_id=frame.id,
@@ -77,8 +91,15 @@ class LiveVision:
         if force or previous.status != state.status:
             self.journal("vision", state.status, **_state_details(state), **details)
 
+    def _current_state(self, now: float):
+        previous = self.tracker.frame
+        state = self.tracker.snapshot(now)
+        if previous is not None and state.status == "stale":
+            self.journal("vision", state.status, **_state_details(state))
+        return state
+
     def preview_status(self) -> str:
-        state = self.tracker.snapshot(self.clock())
+        state = self._current_state(self.clock())
         matched = sum(item.value is not None for item in state.fields.values())
         return f"视觉已识别 {matched}/{len(state.fields)}"
 
@@ -86,6 +107,7 @@ class LiveVision:
         return {
             "profile_sha256": self.profile.fingerprint,
             "processed_frames": len(self.latencies),
+            "overruns": self.overruns,
             "processing_p95_ms": p95_ms(self.latencies),
         }
 

@@ -10,12 +10,12 @@ cv2 = pytest.importorskip("cv2")
 np = pytest.importorskip("numpy")
 
 from dontstarve_ai import __main__ as cli, diagnostics, vision_runtime
-from dontstarve_ai.capture import Capture
+from dontstarve_ai.capture import Capture, Frame
 from dontstarve_ai.diagnostics import Benchmark
 from dontstarve_ai.vision import VisionProfile, read_png
 from dontstarve_ai.vision_eval import evaluate
 from dontstarve_ai.visual_state import Observation, StateTracker, VisualFrame
-from dontstarve_ai.windows import Candidate, Geometry, Identity, Rect, WindowUnavailable
+from dontstarve_ai.windows import Candidate, Geometry, Identity, Rect, Snapshot, WindowUnavailable
 
 
 def write_png(path, rgb):
@@ -339,3 +339,83 @@ def test_observe_cli_clears_on_focus_loss_and_replay_stops(tmp_path, profile_pat
     assert replay["reason"] == "visual_state_lost"
     first_observation = next(row for row in rows if row["result"] == "observed")
     assert replay["events"][0]["frame_id"] == first_observation["frame_id"]
+
+
+@pytest.mark.parametrize("reason,confidence", [
+    ("low_confidence", 0.2), ("matched", float("nan")), ("matched", 1.01), ("matched", None),
+])
+def test_malformed_or_rejected_evidence_cannot_restore_known_value(reason, confidence):
+    tracker = StateTracker(("hud.phase",))
+    item = Observation("hud.phase", "day", reason, confidence)
+    assert tracker.ingest(VisualFrame("frame", 2, "capture", (item,)), now=2)
+    assert tracker.snapshot(2).fields["hud.phase"].value is None
+
+
+def capture_frame(frame_id, started, revision=1):
+    identity = Identity(16, 20, 1, "dontstarve_steam.exe", 30)
+    snapshot = Snapshot(identity, Geometry(Rect(-10, 10, 70, 58), 96), revision)
+    return Frame(frame_id, snapshot, started, started, screen(0).tobytes())
+
+
+def test_live_vision_skips_late_frames_before_geometry_or_journal_changes(profile_path):
+    now = [2.0]
+    records = []
+    live = vision_runtime.LiveVision(
+        profile_path, lambda event, status, **data: records.append((status, data)), clock=lambda: now[0],
+    )
+    live.sample(capture_frame("current", 2), "live")
+    now[0] = 2.3
+    live.sample(capture_frame("older", 1.9, revision=2), "live")
+    live.sample(capture_frame("duplicate", 2), "live")
+    live.sample(capture_frame("future", 3), "live")
+    assert [status for status, _ in records] == ["configured", "observed"]
+    assert live.tracker.snapshot(2.3).frame_id == "current"
+    assert live.last_snapshot.revision == 1
+    live.sample(None, "foreground_lost")
+    now[0] = 2.4
+    live.sample(capture_frame("delayed", 2.25), "live")
+    assert records[-1][0] == "capture_unavailable"
+    live.sample(capture_frame("recovered", 2.4, revision=2), "live")
+    assert records[-1][1]["frame_id"] == "recovered"
+    now[0] = 2.95
+    assert live.preview_status() == "视觉已识别 0/2"
+    assert records[-1][0] == "stale"
+    live.preview_status()
+    assert sum(status == "stale" for status, _ in records) == 1
+
+
+@pytest.mark.parametrize("duration,expected", [(0.31, "observed"), (0.501, "stale")])
+def test_slow_match_backs_off_and_drops_expired_result(profile_path, monkeypatch, duration, expected):
+    now = [4.0]
+    records = []
+    live = vision_runtime.LiveVision(
+        profile_path, lambda event, status, **data: records.append((status, data)), clock=lambda: now[0],
+    )
+    original = live.profile.inspect
+    calls = []
+
+    def slow_match(*args, **kwargs):
+        calls.append(kwargs["frame_id"])
+        now[0] += duration
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(live.profile, "inspect", slow_match)
+    live.sample(capture_frame("expired_on_arrival", 3.4), "live")
+    assert calls == [] and records[-1][0] == "stale"
+    now[0] = 4.1
+    live.sample(capture_frame("slow", 4.1), "live")
+    status, data = records[-1]
+    assert status == expected
+    assert data["capture_frame_id"] == "slow"
+    if status == "stale":
+        assert data["frame_id"] is None
+        assert all(item["value"] is None for item in data["fields"].values())
+    assert live.summary()["overruns"] == 1
+    now[0] += 0.1
+    live.sample(capture_frame("skipped", now[0]), "live")
+    assert calls == ["slow"]
+    now[0] += 0.2
+    monkeypatch.setattr(live.profile, "inspect", original)
+    live.sample(capture_frame("newest", now[0]), "live")
+    assert records[-1][1]["frame_id"] == "newest"
+    assert live.summary()["processed_frames"] == 2

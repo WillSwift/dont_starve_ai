@@ -124,3 +124,33 @@ def test_selected_start_frame_and_incomplete_log(tmp_path, capsys):
 def test_replay_rejects_inconsistent_logs(tmp_path, capsys, events, error):
     assert cli.main(paths(tmp_path, events)) == 1
     assert error in capsys.readouterr().err
+
+
+def test_late_pre_loss_frame_cannot_start_replay(tmp_path, capsys):
+    events = [
+        {"monotonic": 1, "event": "vision", "result": "capture_unavailable"},
+        visual(1.1, "old", "empty", started=0.95),
+        visual(1.2, "after_loss", "twigs"),
+    ]
+    assert cli.main(paths(tmp_path, events)) == 2
+    assert json.loads(capsys.readouterr().out)["attempts"] == 0
+
+
+def test_retry_waits_for_new_capture_after_timeout(tmp_path, capsys):
+    events = [
+        visual(0.25, "initial", "empty"),
+        visual(1.3, "late_baseline", "empty", started=1.1),
+        visual(1.4, "actual_change", "twigs"),
+    ]
+    assert cli.main(paths(tmp_path, events)) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["attempts"] == 1
+    assert result["reason"] == "effect_seen_after_timeout"
+
+
+@pytest.mark.parametrize("confidence", [None, -1, 1.1, True, "NaN"])
+def test_invalid_recorded_confidence_cannot_confirm(tmp_path, capsys, confidence):
+    effect = visual(1.25, "effect", "twigs")
+    effect["fields"]["inventory.01"]["confidence"] = confidence
+    assert cli.main(paths(tmp_path, [visual(1, "initial", "empty"), effect])) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "awaiting_effect"

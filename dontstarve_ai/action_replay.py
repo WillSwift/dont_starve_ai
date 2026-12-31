@@ -7,8 +7,7 @@ from dataclasses import asdict, dataclass
 from math import isfinite
 from pathlib import Path
 
-# 与只读视觉状态的默认有效期一致。以采集开始时间为准。
-MAX_FRAME_AGE = 0.5
+from .visual_state import MAX_FRAME_AGE, valid_confidence
 
 
 def _seconds(value, label: str) -> float:
@@ -125,7 +124,9 @@ def _sample(data: dict) -> Sample:
         tag = item["value"]
         if tag is not None and not isinstance(tag, str):
             raise ValueError(f"视觉字段值须为标签或 null · {field}")
-        values[field] = tag if item.get("reason") == "matched" else None
+        # 早期手工轨迹仅声明匹配结果。带置信度的日志必须提供有效分数。
+        valid = "confidence" not in item or valid_confidence(item["confidence"])
+        values[field] = tag if valid and item.get("reason") == "matched" else None
     return Sample(frame_id, observed_at, values)
 
 
@@ -155,6 +156,8 @@ class ActionReplay:
     def consume(self, event: Event) -> None:
         if self.status in {"confirmed", "stopped"}:
             return
+        if event.lost:
+            self.newest_capture = max(self.newest_capture, event.at)
         sample = self._fresh_sample(event)
         if not self.started:
             if sample is None or sample.frame_id != self.start_frame:
@@ -193,7 +196,7 @@ class ActionReplay:
                 sample.fields.get(field) not in (None, value) for field, value in self.intent.preconditions.items()
             ):
                 self._stop(event.at, "preconditions_changed", frame_id=sample.frame_id)
-            elif self._eligible(sample):
+            elif sample.observed_at >= attempt.deadline and self._eligible(sample):
                 self._issue(event.at, sample)
 
     def _fresh_sample(self, event: Event) -> Sample | None:

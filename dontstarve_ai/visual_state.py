@@ -9,6 +9,13 @@ from math import isfinite
 from .windows import Rect
 
 
+MAX_FRAME_AGE = 0.5
+
+
+def valid_confidence(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= 1
+
+
 @dataclass(frozen=True)
 class Observation:
     field: str
@@ -37,7 +44,7 @@ class GameState:
 
 
 class StateTracker:
-    def __init__(self, fields: tuple[str, ...], *, max_age: float = 0.5):
+    def __init__(self, fields: tuple[str, ...], *, max_age: float = MAX_FRAME_AGE):
         if not isfinite(max_age) or max_age <= 0:
             raise ValueError("状态有效期须为正数")
         self.fields = fields
@@ -46,11 +53,11 @@ class StateTracker:
         self._watermark = float("-inf")
         self._status = "waiting"
 
+    def accepts_time(self, observed_at: float, now: float) -> bool:
+        return isfinite(now) and isfinite(observed_at) and self._watermark < observed_at <= now
+
     def ingest(self, frame: VisualFrame, *, now: float) -> bool:
-        if (
-            not isfinite(now) or not isfinite(frame.observed_at)
-            or frame.observed_at > now or frame.observed_at <= self._watermark
-        ):
+        if not self.accepts_time(frame.observed_at, now):
             return False
         if now - frame.observed_at > self.max_age:
             self.invalidate(now, "stale")
@@ -86,6 +93,10 @@ class StateTracker:
                 fields[field] = Observation(field, None, "missing")
             elif any(item.value != group[0].value for item in group):
                 fields[field] = Observation(field, None, "conflicting")
+            elif any(item.value is not None and (
+                item.reason != "matched" or not valid_confidence(item.confidence)
+            ) for item in group):
+                fields[field] = Observation(field, None, "invalid_evidence")
             else:
                 fields[field] = max(
                     group, key=lambda item: item.confidence if item.confidence is not None else -1
