@@ -1,8 +1,10 @@
+import csv
 import json
 import subprocess
 import sys
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,9 +13,11 @@ np = pytest.importorskip("numpy")
 
 from dontstarve_ai import __main__ as cli, diagnostics, vision_runtime
 from dontstarve_ai.capture import Capture, Frame
-from dontstarve_ai.diagnostics import Benchmark
+from dontstarve_ai.capture_series import CaptureSeries
+from dontstarve_ai.diagnostics import Benchmark, Journal
 from dontstarve_ai.vision import VisionProfile, read_png
 from dontstarve_ai.vision_eval import evaluate
+from dontstarve_ai.vision_dataset import finalize, prepare
 from dontstarve_ai.visual_state import Observation, StateTracker, VisualFrame
 from dontstarve_ai.windows import Candidate, Geometry, Identity, Rect, Snapshot, WindowUnavailable
 
@@ -419,3 +423,130 @@ def test_slow_match_backs_off_and_drops_expired_result(profile_path, monkeypatch
     live.sample(capture_frame("newest", now[0]), "live")
     assert records[-1][1]["frame_id"] == "newest"
     assert live.summary()["processed_frames"] == 2
+
+
+def record_series(directory, session, images):
+    now = [1.0]
+    journal = Journal(directory, run_id=directory.name)
+    journal("run", "started", game_version="synthetic")
+    series = CaptureSeries(journal, session, len(images), 1, clock=lambda: now[0])
+    for index, rgb in enumerate(images):
+        started = now[0]
+        frame = capture_frame(f"frame-{index}", started)
+        target = Frame(frame.id, frame.snapshot, started, started, rgb.tobytes())
+        capture = Capture(SimpleNamespace(inspect=lambda: target.snapshot), None,
+                          clock=lambda: now[0])
+        capture.latest = target
+        series.sample(capture, deadline=1000)
+        now[0] += 1
+    assert series.saved == len(images)
+
+
+def annotations(dataset, labels):
+    path = dataset / "labels.tsv"
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        header, *rows = list(csv.reader(source, delimiter="\t"))
+    assert all(row[2:] == ["", ""] for row in rows)
+    with path.open("w", encoding="utf-8-sig", newline="") as sink:
+        writer = csv.writer(sink, delimiter="\t")
+        writer.writerow(header)
+        writer.writerows([*row[:2], *truth] for row, truth in zip(rows, labels, strict=True))
+
+
+TARGETS = ["hud.phase=day", "resource.grass=present"]
+
+
+def test_prepare_label_and_evaluate_synthetic_recorded_frames(tmp_path, profile_path, capsys):
+    positive = [screen(index) for index in range(50)]
+    negative = [screen(index + 50, "dusk", False) for index in range(50)]
+    first, second = tmp_path / "first", tmp_path / "second"
+    record_series(first, "holdout-1", positive)
+    record_series(second, "holdout-2", [positive[1], *negative, screen(101)])
+    dataset = tmp_path / "holdout"
+
+    def prohibited():
+        pytest.fail("离线评估准备尝试打开 Windows 窗口")
+
+    profile = ["--profile", str(profile_path)]
+    assert cli.main(
+        ["vision-prepare", *profile, "--capture", str(first), "--capture", str(second),
+         "--class", TARGETS[0], "--class", TARGETS[1], "--sample-kind", "synthetic",
+         "--output", str(dataset)], windows_factory=prohibited,
+    ) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert (info["samples"], info["duplicate_frames"]) == (101, 1)
+    assert info["sessions"] == ["holdout-1", "holdout-2"]
+    draft = dataset / "draft.json"
+    prepared = json.loads(draft.read_text(encoding="utf-8"))
+    assert all(sample["labels"] == {} for sample in prepared["samples"])
+    assert prepared["samples"][0]["capture"]["run_id"] == "first"
+    assert cli.main(["vision-evaluate", *profile, "--manifest", str(draft)]) == 1
+    assert "尚未标注" in capsys.readouterr().err
+
+    annotations(dataset, [("day", "present")] * 50 + [("dusk", "-")] * 50 + [("", "")])
+    assert cli.main(["vision-label", *profile, "--dataset", str(dataset)], windows_factory=prohibited) == 0
+    labels = json.loads(capsys.readouterr().out)
+    assert labels["labeled_frames"] == 100
+    assert all(row["sample_count_passed"] for row in labels["classes"])
+    final = Path(labels["manifest"])
+    assert cli.main(["vision-evaluate", *profile, "--manifest", str(final)], windows_factory=prohibited) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert {row["precision"] for row in result["classes"]} == {1.0}
+    assert {row["recall"] for row in result["classes"]} == {1.0}
+    assert result["sample_kind"] == "synthetic" and not result["gameplay_acceptance_eligible"]
+    original = final.read_bytes()
+    assert cli.main(["vision-label", *profile, "--dataset", str(dataset)], windows_factory=prohibited) == 1
+    assert final.read_bytes() == original
+
+
+@pytest.mark.parametrize("issue", ["training", "tampered_png", "mixed_session"])
+def test_prepare_refuses_inconsistent_capture_record(tmp_path, profile_path, issue):
+    run = tmp_path / "run-a"
+    record_series(run, "calibration-1" if issue == "training" else "holdout-1", [screen(0)])
+    dataset = tmp_path / "holdout"
+    if issue == "tampered_png":
+        image, = (run / "samples").glob("*.png")
+        write_png(image, screen(99))
+    if issue == "mixed_session":
+        log = run / "observe.jsonl"
+        log.write_text(log.read_text(encoding="utf-8").replace('"sequence": 1', '"sequence": 2'), encoding="utf-8")
+
+    message = {"training": "共享采集会话", "tampered_png": "像素摘要", "mixed_session": "截图序号"}
+    with pytest.raises(ValueError, match=message[issue]):
+        prepare(profile_path, [run], dataset, TARGETS, "synthetic")
+    assert not dataset.exists()
+
+
+def test_label_sheet_distinguishes_blank_and_negative(tmp_path, profile_path):
+    run, dataset = tmp_path / "run-a", tmp_path / "holdout"
+    record_series(run, "holdout-1", [screen(0), screen(1)])
+    prepare(profile_path, [run], dataset, TARGETS, "synthetic")
+    annotations(dataset, [("day", ""), ("", "-")])
+    result = finalize(profile_path, dataset, "labels-v1.json")
+    manifest = json.loads(Path(result["manifest"]).read_text(encoding="utf-8"))
+    assert [row["labels"] for row in manifest["samples"]] == [{"hud.phase": "day"}, {"resource.grass": None}]
+    assert [(row["positive"], row["negative"]) for row in result["classes"]] == [(1, 0), (0, 1)]
+
+
+@pytest.mark.parametrize("issue,expected", [
+    ("invalid_label", "标签未在配置"), ("profile_changed", "配置不一致"),
+    ("session_changed", "会话有误"), ("replaced_image", "像素摘要"),
+])
+def test_label_checks_sheet_profile_and_captured_pixels(tmp_path, profile_path, issue, expected):
+    run, dataset = tmp_path / "run-a", tmp_path / "holdout"
+    record_series(run, "holdout-1", [screen(0)])
+    prepare(profile_path, [run], dataset, TARGETS, "synthetic")
+    annotations(dataset, [("noon" if issue == "invalid_label" else "day", "present")])
+    if issue == "profile_changed":
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        profile["regions"][0]["min_confidence"] = 0.8
+        write_json(profile_path, profile)
+    elif issue == "session_changed":
+        table = dataset / "labels.tsv"
+        table.write_text(table.read_text(encoding="utf-8-sig").replace("holdout-1", "holdout-2"), encoding="utf-8-sig")
+    elif issue == "replaced_image":
+        image, = (dataset / "images").glob("*.png")
+        write_png(image, screen(2))
+    with pytest.raises(ValueError, match=expected):
+        finalize(profile_path, dataset, "holdout.json")
+    assert not (dataset / "holdout.json").exists()

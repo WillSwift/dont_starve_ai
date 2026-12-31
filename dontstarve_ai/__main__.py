@@ -42,6 +42,16 @@ def parse_args(argv=None):
     evaluate = commands.add_parser("vision-evaluate", help="使用独立标注集评估 HUD 和资源识别")
     evaluate.add_argument("--profile", type=Path, required=True)
     evaluate.add_argument("--manifest", type=Path, required=True)
+    prepare = commands.add_parser("vision-prepare", help="去重并准备留出集的空白人工标注表")
+    prepare.add_argument("--profile", type=Path, required=True)
+    prepare.add_argument("--capture", type=Path, action="append", required=True, help="批量采集的运行目录，可重复")
+    prepare.add_argument("--class", dest="categories", action="append", required=True, help="待验类别 FIELD=VALUE，可重复")
+    prepare.add_argument("--sample-kind", choices=("gameplay", "synthetic"), required=True)
+    prepare.add_argument("--output", type=Path, required=True, help="新数据目录")
+    label = commands.add_parser("vision-label", help="读取人工填写的 labels.tsv 并生成评估清单")
+    label.add_argument("--profile", type=Path, required=True)
+    label.add_argument("--dataset", type=Path, required=True, help="准备步骤创建的数据目录")
+    label.add_argument("--name", default="holdout.json", help="数据目录内的输出 JSON 文件名")
     replay = commands.add_parser("action-replay", help="根据视觉 JSONL 离线回放动作意图")
     replay.add_argument("--intent", type=Path, required=True)
     replay.add_argument("--trace", type=Path, required=True)
@@ -331,6 +341,15 @@ def main(argv=None, *, windows_factory=WinWindows) -> int:
             from .vision_runtime import inspect_png
 
             return inspect_png(args.profile, args.image, overlay=args.overlay)
+        if args.command in {"vision-prepare", "vision-label"}:
+            from .vision_dataset import finalize, prepare
+
+            if args.command == "vision-prepare":
+                result = prepare(args.profile, args.capture, args.output, args.categories, args.sample_kind)
+            else:
+                result = finalize(args.profile, args.dataset, args.name)
+            print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
+            return 0
         if args.command == "vision-evaluate":
             from .vision_eval import evaluate_cli
 

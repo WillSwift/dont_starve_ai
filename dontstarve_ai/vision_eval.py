@@ -35,6 +35,21 @@ def _classes(manifest: dict, allowed: dict[str, frozenset[str]]) -> list[tuple[s
     return classes
 
 
+def evaluation_classes(profile: VisionProfile, manifest: dict) -> tuple[list[tuple[str, str]], dict]:
+    allowed = {region.field: region.values for region in profile.regions}
+    return _classes(manifest, allowed), allowed
+
+
+def evaluation_image(profile: VisionProfile, image: Path, *, expected_digest=None):
+    rgb = read_png(image)
+    if rgb.shape[:2] != (profile.height, profile.width):
+        raise ValueError(f"样本尺寸与视觉配置不同 · {image.name}")
+    digest = pixel_digest(rgb)
+    if expected_digest is not None and digest != expected_digest:
+        raise ValueError(f"截图像素摘要与采集记录不符 · {image.name}")
+    return rgb, digest
+
+
 def _metrics(counts: dict) -> dict:
     tp, fp, tn, fn = (counts[name] for name in ("tp", "fp", "tn", "fn"))
     positive, negative = tp + fn, tn + fp
@@ -57,8 +72,11 @@ def evaluate(profile_path: Path, manifest_path: Path) -> dict:
     sample_kind = manifest.get("sample_kind")
     if sample_kind not in ("gameplay", "synthetic"):
         raise ValueError("标注集须声明 sample_kind 为 gameplay 或 synthetic")
-    allowed = {region.field: region.values for region in profile.regions}
-    classes = _classes(manifest, allowed)
+    if manifest.get("draft") is True:
+        raise ValueError("清单尚未标注，请先填写 labels.tsv 并运行 vision-label")
+    if "profile_sha256" in manifest and manifest["profile_sha256"] != profile.fingerprint:
+        raise ValueError("留出集与固定的视觉配置不一致")
+    classes, allowed = evaluation_classes(profile, manifest)
     counts = {key: dict.fromkeys(("tp", "fp", "tn", "fn"), 0) for key in classes}
     rows = manifest.get("samples")
     if not isinstance(rows, list) or not rows:
@@ -83,10 +101,7 @@ def evaluate(profile_path: Path, manifest_path: Path) -> dict:
                 label is not None and (not isinstance(label, str) or label not in allowed[field])
             ):
                 raise ValueError(f"样本标签未在视觉配置中定义 · {field}={label}")
-        rgb = read_png(image)
-        if rgb.shape[:2] != (profile.height, profile.width):
-            raise ValueError(f"样本尺寸与视觉配置不同 · {image.name}")
-        frame_id = pixel_digest(rgb)
+        rgb, frame_id = evaluation_image(profile, image, expected_digest=row.get("pixel_sha256"))
         if frame_id in seen or frame_id in profile.template_digests:
             raise ValueError(f"评估像素重复或与模板相同 · {image.name}")
         seen.add(frame_id)
