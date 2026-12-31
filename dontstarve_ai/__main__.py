@@ -25,10 +25,18 @@ def parse_args(argv=None):
     observe.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
     observe.add_argument("--audio-device", type=int)
     observe.add_argument("--preview", action="store_true")
+    observe.add_argument("--vision-profile", type=Path, help="启用指定配置的只读视觉识别")
     observe.add_argument("--save", action="store_true", help="从采集开始后保存第一个有效帧")
     observe.add_argument("--delay", type=int, default=5, help="启动采集前的手动切换窗口时间")
     observe.add_argument("--seconds", type=int, default=60)
     observe.add_argument("--game-version", default="unknown")
+    inspect = commands.add_parser("vision-inspect", help="诊断本地 PNG 并输出字段与坐标")
+    inspect.add_argument("--profile", type=Path, required=True)
+    inspect.add_argument("--image", type=Path, required=True)
+    inspect.add_argument("--overlay", action="store_true", help="在运行目录保存调试标注 PNG")
+    evaluate = commands.add_parser("vision-evaluate", help="使用独立标注集评估 HUD 和资源识别")
+    evaluate.add_argument("--profile", type=Path, required=True)
+    evaluate.add_argument("--manifest", type=Path, required=True)
     test = commands.add_parser("input-test", help="仅供取得单独授权后的单次键鼠测试")
     test.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
     action = test.add_mutually_exclusive_group(required=True)
@@ -108,7 +116,11 @@ def observe(args, windows, candidate) -> int:
     print(f"观察模式 · 输出 {journal.directory.resolve()}")
     journal("run", "started", hwnd=candidate.identity.hwnd, pid=candidate.identity.pid,
             video_backend="mss", game_version=args.game_version)
-    preview = sound = backend = None
+    preview = sound = backend = visual = None
+    if args.vision_profile is not None:
+        from .vision_runtime import LiveVision
+
+        visual = LiveVision(args.vision_profile, journal)
     endpoint = None
     status = "音频未选择"
     audio_failed = False
@@ -164,6 +176,8 @@ def observe(args, windows, candidate) -> int:
                         journal("screenshot", "failed", reason=str(error))
                     else:
                         journal("screenshot", "saved", frame_id=frame.id, path=str(saved))
+                if visual:
+                    visual.sample(capture.latest, capture.status)
             if sound and now >= next_audio:
                 next_audio = now + 0.1
                 try:
@@ -182,7 +196,8 @@ def observe(args, windows, candidate) -> int:
                     sound = None
                     status = "音频中断 · 需重选端点"
             if preview and now >= next_preview:
-                preview.update(capture.latest, capture.status, status)
+                preview_status = f"{status} · {visual.preview_status()}" if visual else status
+                preview.update(capture.latest, capture.status, preview_status)
                 next_preview = now + 0.2
             if now >= next_memory:
                 benchmark.working(memory())
@@ -194,6 +209,7 @@ def observe(args, windows, candidate) -> int:
         report = benchmark.report(
             acceptance_eligible=bool(
                 completed and args.seconds >= 600 and args.preview and endpoint and not audio_failed
+                and visual is None
                 and last_snapshot and last_snapshot.geometry.desktop_rect.width == 1280
                 and last_snapshot.geometry.desktop_rect.height == 720
                 and args.game_version != "unknown" and audio_blocks
@@ -208,6 +224,8 @@ def observe(args, windows, candidate) -> int:
             audio_discontinuities=discontinuities, completed=completed,
             evidence=str(journal.path),
         )
+        if visual:
+            report["vision"] = visual.summary()
         (journal.directory / "report.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
@@ -275,6 +293,14 @@ def input_test(args, windows, candidate) -> int:
 def main(argv=None, *, windows_factory=WinWindows) -> int:
     args = parse_args(argv)
     try:
+        if args.command == "vision-inspect":
+            from .vision_runtime import inspect_png
+
+            return inspect_png(args.profile, args.image, overlay=args.overlay)
+        if args.command == "vision-evaluate":
+            from .vision_eval import evaluate_cli
+
+            return evaluate_cli(args.profile, args.manifest)
         if args.command == "audio-devices":
             from .audio import Loopback
 

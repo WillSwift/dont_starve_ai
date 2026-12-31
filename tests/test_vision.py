@@ -1,0 +1,289 @@
+import json
+import subprocess
+import sys
+from functools import partial
+from pathlib import Path
+
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+np = pytest.importorskip("numpy")
+
+from dontstarve_ai import __main__ as cli, vision_runtime
+from dontstarve_ai.capture import Capture
+from dontstarve_ai.diagnostics import Benchmark
+from dontstarve_ai.vision import VisionProfile, read_png
+from dontstarve_ai.vision_eval import evaluate
+from dontstarve_ai.visual_state import Observation, StateTracker, VisualFrame
+from dontstarve_ai.windows import Candidate, Geometry, Identity, Rect, WindowUnavailable
+
+
+def write_png(path, rgb):
+    assert cv2.imwrite(str(path), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+
+
+def write_json(path, obj):
+    path.write_text(json.dumps(obj), encoding="utf-8")
+
+
+def pattern(seed):
+    return np.random.default_rng(seed).integers(90, 255, (5, 6, 3), dtype=np.uint8)
+
+
+def screen(number, phase="day", grass=True):
+    image = np.zeros((48, 80, 3), dtype=np.uint8)
+    image[-1, -1, :2] = [number // 256, number % 256]
+    if phase in ("day", "dusk"):
+        image[5:10, 7:13] = pattern(1 if phase == "day" else 2)
+    if grass:
+        image[24:29, 40:46] = pattern(3)
+    return image
+
+
+@pytest.fixture
+def profile_path(tmp_path):
+    rows = []
+    for field, roi, options in (
+        ("hud.phase", [0, 0, 24, 18], [("day", 1), ("dusk", 2)]),
+        ("resource.grass", [25, 18, 65, 42], [("present", 3)]),
+    ):
+        templates = []
+        for value, seed in options:
+            name = f"template-{seed}.png"
+            write_png(tmp_path / name, pattern(seed))
+            templates.append({"value": value, "session": "calibration-1", "png": name})
+        rows.append({"field": field, "roi": roi, "min_confidence": 0.98,
+                     "min_margin": 0.03, "templates": templates})
+    path = tmp_path / "profile.json"
+    write_json(path, {"version": 1, "frame_size": [80, 48], "regions": rows})
+    return path
+
+
+def test_profile_matches_and_locates_only_configured_regions(profile_path):
+    profile = VisionProfile(profile_path)
+    rgb = screen(0)
+    frame = profile.inspect(rgb, frame_id="f", observed_at=10, source="png")
+    hud, grass = frame.observations
+    assert (frame.frame_id, frame.observed_at, frame.source) == ("f", 10, "png")
+    assert (hud.value, hud.box) == ("day", Rect(7, 5, 13, 10))
+    assert (grass.value, grass.box) == ("present", Rect(40, 24, 46, 29))
+    for item in frame.observations:
+        assert item.confidence >= 0.99
+        assert item.reason == "matched"
+
+    rgb[24:29, 40:46] = 0
+    rgb[10:15, 30:36] = pattern(3)
+    absent = profile.inspect(rgb, frame_id="f2", observed_at=11, source="png")
+    assert absent.observations[1].value is None
+    assert absent.observations[1].reason == "low_confidence"
+
+
+def test_profile_conflict_and_size_mismatch(profile_path):
+    profile = VisionProfile(profile_path)
+    rgb = screen(0)
+    rgb[11:16, 15:21] = pattern(2)
+    conflict = profile.inspect(rgb, frame_id="f", observed_at=10, source="capture").observations[0]
+    assert (conflict.value, conflict.reason) == (None, "conflicting")
+    assert conflict.alternative_confidence >= 0.99
+
+    wrong_size = profile.inspect(rgb[:10], frame_id="f2", observed_at=11, source="capture")
+    assert {item.reason for item in wrong_size.observations} == {"frame_size_mismatch"}
+    assert all(item.value is None for item in wrong_size.observations)
+
+
+@pytest.mark.parametrize("field,value,name", [
+    ("hud.phase", "noon", "昼夜阶段"),
+    ("resource.grass", "absent", "present"),
+])
+def test_profile_rejects_invalid_domain_labels(profile_path, field, value, name):
+    config = json.loads(profile_path.read_text())
+    next(region for region in config["regions"] if region["field"] == field)["templates"][0]["value"] = value
+    write_json(profile_path, config)
+    with pytest.raises(ValueError, match=name):
+        VisionProfile(profile_path)
+
+
+def test_states_clear_missing_conflicting_stale_and_window_loss():
+    names = ("hud.phase", "resource.grass")
+    tracker = StateTracker(names, max_age=0.5)
+    day = Observation(names[0], "day", "matched", 1)
+    dusk = Observation(names[0], "dusk", "matched", 1)
+    grass = Observation(names[1], "present", "matched", 1)
+    assert tracker.ingest(VisualFrame("f1", 10, "capture", (day, grass)), now=10.1)
+    assert tracker.snapshot(10.5).fields[names[1]].value == "present"
+    assert tracker.ingest(VisualFrame("f2", 10.4, "capture", (day, dusk)), now=10.5)
+    state = tracker.snapshot(10.5)
+    assert state.fields[names[0]].reason == "conflicting"
+    assert state.fields[names[1]].reason == "missing"
+    assert not tracker.ingest(VisualFrame("old", 10.2, "capture", (day, grass)), now=10.5)
+    assert tracker.snapshot(10.901).status == "stale"
+    assert not tracker.ingest(VisualFrame("late", 10.9, "capture", (day,)), now=11)
+
+    assert tracker.ingest(VisualFrame("f3", 11, "capture", (day,)), now=11.1)
+    tracker.invalidate(11.2, "capture_unavailable")
+    assert not tracker.ingest(VisualFrame("old", 11.15, "capture", (day,)), now=11.3)
+    assert not tracker.ingest(VisualFrame("future", 12, "capture", (day,)), now=11.3)
+    assert tracker.snapshot(11.3).fields[names[0]].value is None
+    assert tracker.ingest(VisualFrame("f4", 11.3, "capture", (dusk,)), now=11.4)
+    assert tracker.snapshot(11.4).fields[names[0]].value == "dusk"
+
+
+def manifest_for(directory, positives=50, negatives=50):
+    samples = []
+    for index in range(positives + negatives):
+        positive = index < positives
+        name = f"marked-{index}.png"
+        write_png(directory / name, screen(index, "day" if positive else "dusk", positive))
+        samples.append({
+            "png": name, "session": "holdout-1",
+            "labels": {"hud.phase": "day" if positive else "dusk", "resource.grass": "present" if positive else None},
+        })
+    return {
+        "version": 1, "sample_kind": "synthetic", "samples": samples,
+        "classes": [{"field": "hud.phase", "value": "day"}, {"field": "resource.grass", "value": "present"}],
+    }
+
+
+def test_evaluate_through_cli_with_full_synthetic_holdout(tmp_path, profile_path):
+    manifest = tmp_path / "manifest.json"
+    write_json(manifest, manifest_for(tmp_path))
+    project = Path(cli.__file__).resolve().parents[1]
+    command = [sys.executable, "-B", "-m", "dontstarve_ai", "vision-evaluate",
+               "--profile", str(profile_path), "--manifest", str(manifest)]
+    run = subprocess.run(command, cwd=project, check=True, capture_output=True, encoding="utf-8")
+    report = json.loads(run.stdout)
+    assert report["passed"] and not report["gameplay_acceptance_eligible"]
+    assert report["sample_count"] == 100
+    assert report["training_sessions"] == ["calibration-1"]
+    assert report["evaluation_sessions"] == ["holdout-1"]
+    for item in report["classes"]:
+        assert (item["tp"], item["fp"], item["tn"], item["fn"]) == (50, 0, 50, 0)
+        assert (item["precision"], item["recall"]) == (1, 1)
+
+
+@pytest.mark.parametrize("failure,expected", [
+    ("shared_session", "共享采集会话"),
+    ("duplicate_png", "像素重复"),
+    ("incorrect_label", "标签未在视觉配置"),
+    ("frame_size", "尺寸与视觉配置不同"),
+])
+def test_evaluation_rejects_invalid_holdout(tmp_path, profile_path, failure, expected):
+    content = manifest_for(tmp_path, 1, 1)
+    samples = content["samples"]
+    if failure == "shared_session":
+        samples[0]["session"] = "calibration-1"
+    elif failure == "duplicate_png":
+        write_png(tmp_path / samples[1]["png"], screen(0))
+    elif failure == "incorrect_label":
+        samples[0]["labels"]["hud.phase"] = "noon"
+    else:
+        write_png(tmp_path / samples[1]["png"], screen(1)[:12])
+    manifest = tmp_path / "manifest.json"
+    write_json(manifest, content)
+    with pytest.raises(ValueError, match=expected):
+        evaluate(profile_path, manifest)
+
+
+def test_metric_failure_counts_unknown_and_wrong_labels(tmp_path, profile_path, capsys):
+    content = manifest_for(tmp_path, 50, 50)
+    for index in range(6):
+        write_png(tmp_path / f"marked-{index}.png", screen(index, None, False))
+        write_png(tmp_path / f"marked-{50 + index}.png", screen(50 + index))
+    manifest = tmp_path / "manifest.json"
+    write_json(manifest, content)
+    assert cli.main(["vision-evaluate", "--profile", str(profile_path), "--manifest", str(manifest)]) == 2
+    for item in json.loads(capsys.readouterr().out)["classes"]:
+        assert item["sample_count_passed"] and not item["passed"]
+        assert (item["tp"], item["fp"], item["tn"], item["fn"]) == (44, 6, 44, 6)
+        assert (item["precision"], item["recall"]) == (0.88, 0.88)
+
+
+def test_small_holdout_and_unlabelled_fields_do_not_meet_count(tmp_path, profile_path):
+    content = manifest_for(tmp_path, 1, 1)
+    del content["samples"][1]["labels"]["resource.grass"]
+    manifest = tmp_path / "manifest.json"
+    write_json(manifest, content)
+    result = evaluate(profile_path, manifest)
+    assert not result["passed"]
+    assert [row["negative"] for row in result["classes"]] == [1, 0]
+    assert all(not row["sample_count_passed"] for row in result["classes"])
+
+
+def test_png_inspect_cli_exports_overlay_and_never_opens_windows(tmp_path, profile_path, capsys, monkeypatch):
+    image = tmp_path / "frame.png"
+    rgb = screen(0)
+    write_png(image, rgb)
+    monkeypatch.chdir(tmp_path)
+
+    def forbidden():
+        pytest.fail("PNG 命令尝试初始化 Windows 窗口 API")
+
+    result = cli.main(
+        ["vision-inspect", "--profile", str(profile_path), "--image", str(image), "--overlay"],
+        windows_factory=forbidden,
+    )
+    assert result == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["state"]["fields"]["hud.phase"]["value"] == "day"
+    assert report["regions"] == ["hud.phase", "resource.grass"]
+    assert not np.array_equal(read_png(Path(report["overlay"])), rgb)
+
+
+def test_observe_cli_only_reads_capture_and_clears_on_focus_loss(tmp_path, profile_path, monkeypatch):
+    now = [0.0]
+    hwnd = 16
+    identity = Identity(hwnd, 20, 1, "dontstarve_steam.exe", 30)
+    snapshot_rect = Rect(-10, 10, 70, 58)
+    rgb = screen(0).tobytes()
+
+    def clock():
+        return now[0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    class FakeWindows:
+        def candidates(self):
+            return [Candidate(identity, "测试窗口")]
+
+        def identity(self, handle):
+            assert handle == hwnd
+            return identity
+
+        def visible_geometry(self, handle):
+            if 0.4 <= clock() < 0.7:
+                raise WindowUnavailable("foreground_lost")
+            return Geometry(snapshot_rect, 96)
+
+    class FakeGrab:
+        def grab(self, rect):
+            assert rect == snapshot_rect
+            return rgb
+
+        def close(self):
+            pass
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "monotonic", clock)
+    monkeypatch.setattr(cli, "sleep", sleep)
+    monkeypatch.setattr(cli, "MSSCapture", FakeGrab)
+    monkeypatch.setattr(cli, "Capture", partial(Capture, clock=clock))
+    monkeypatch.setattr(cli, "Benchmark", partial(Benchmark, clock=clock))
+    monkeypatch.setattr(cli, "WorkingSet", lambda: lambda: 100)
+    monkeypatch.setattr(vision_runtime, "LiveVision", partial(vision_runtime.LiveVision, clock=clock))
+    assert cli.main(
+        ["observe", "--hwnd", "0x10", "--delay", "0", "--seconds", "1", "--vision-profile", str(profile_path)],
+        windows_factory=FakeWindows,
+    ) == 0
+    directory, = (tmp_path / "runs").iterdir()
+    records = [json.loads(line) for line in (directory / "observe.jsonl").read_text().splitlines()]
+    rows = [row for row in records if row["event"] == "vision" and "fields" in row]
+    results = [row["result"] for row in rows]
+    assert "observed" in results and "capture_unavailable" in results
+    first_loss = results.index("capture_unavailable")
+    assert rows[first_loss - 1]["fields"]["hud.phase"]["value"] == "day"
+    assert rows[first_loss]["fields"]["hud.phase"]["value"] is None
+    assert rows[first_loss + 1]["fields"]["hud.phase"]["value"] == "day"
+    assert all("input" not in row["event"] for row in records)
+    report = json.loads((directory / "report.json").read_text())
+    assert report["vision"]["processed_frames"] >= 2

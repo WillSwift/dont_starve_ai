@@ -1,0 +1,246 @@
+"""对可见客户区进行轻量 RGB 模板匹配。"""
+
+from __future__ import annotations
+
+import json
+import re
+import struct
+from dataclasses import dataclass
+from hashlib import sha256
+from math import isfinite, sqrt
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .visual_state import Observation, VisualFrame
+from .windows import Rect
+
+
+MAX_PIXELS = 3840 * 2160
+MAX_PNG_BYTES = 32 * 1024 * 1024
+MAX_SEARCH_PIXELS = 8_000_000
+HUD_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity"})
+FIELD_PATTERN = re.compile(r"(?:inventory\.(?:0[1-9]|1[0-9]|20)|resource\.[a-z][a-z0-9_]{0,31})")
+LABEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+@dataclass(frozen=True)
+class Template:
+    value: str
+    rgb: np.ndarray
+    session: str
+
+
+@dataclass(frozen=True)
+class Region:
+    field: str
+    box: Rect
+    min_confidence: float
+    min_margin: float
+    templates: tuple[Template, ...]
+
+    @property
+    def values(self) -> frozenset[str]:
+        return frozenset(template.value for template in self.templates)
+
+
+def _unique_keys(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError(f"JSON 含有重复键 · {key}")
+        result[key] = value
+    return result
+
+
+def load_json(path: Path) -> dict:
+    value = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys)
+    if not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] != 1:
+        raise ValueError(f"需要 version 为 1 的 JSON 对象 · {path}")
+    return value
+
+
+def local_png(directory: Path, value: object) -> Path:
+    if not isinstance(value, str) or not value:
+        raise ValueError("需要相对于清单目录的 PNG 路径")
+    relative = Path(value)
+    if relative.is_absolute() or relative.drive:
+        raise ValueError(f"PNG 必须使用相对路径 · {value}")
+    root = directory.resolve()
+    file = (root / relative).resolve()
+    if file.suffix.lower() != ".png" or not file.is_relative_to(root):
+        raise ValueError(f"PNG 必须位于清单目录内 · {value}")
+    return file
+
+
+def read_png(path: Path, *, max_width: int = 4096, max_height: int = 4096) -> np.ndarray:
+    with path.open("rb") as source:
+        header = source.read(24)
+        if (
+            len(header) != 24 or header[:8] != PNG_SIGNATURE
+            or header[8:16] != b"\x00\x00\x00\x0dIHDR"
+        ):
+            raise ValueError(f"需要有效的 PNG · {path}")
+        width, height = struct.unpack(">II", header[16:24])
+        if not 0 < width * height <= MAX_PIXELS or width > max_width or height > max_height:
+            raise ValueError(f"PNG 尺寸超出范围 · {path}")
+        tail = source.read(MAX_PNG_BYTES - len(header) + 1)
+    if len(header) + len(tail) > MAX_PNG_BYTES:
+        raise ValueError(f"PNG 文件过大 · {path}")
+    # 半透明像素没有确定的可见 RGB，配置应使用屏幕截图的实色裁剪。
+    image = cv2.imdecode(np.frombuffer(header + tail, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    if image is None or image.shape != (height, width, 3) or image.dtype != np.uint8:
+        raise ValueError(f"需要 8 位三通道 PNG · {path}")
+    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+
+def pixel_digest(rgb: np.ndarray) -> str:
+    height, width = rgb.shape[:2]
+    digest = sha256(struct.pack(">II", width, height))
+    digest.update(np.ascontiguousarray(rgb))
+    return digest.hexdigest()
+
+
+def _numbers(value, count: int, name: str) -> list[int]:
+    if not isinstance(value, list) or len(value) != count or any(type(item) is not int for item in value):
+        raise ValueError(f"{name} 需要 {count} 个整数")
+    return value
+
+
+def _threshold(value, name: str) -> float:
+    if type(value) not in (int, float) or not 0 < value <= 1 or not isfinite(value):
+        raise ValueError(f"{name} 需要大于 0 且不超过 1 的分数")
+    return float(value)
+
+
+def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, int]:
+    if not isinstance(row, dict):
+        raise ValueError("每个视觉区域需要一个 JSON 对象")
+    field = row.get("field")
+    if not isinstance(field, str) or (field not in HUD_FIELDS and not FIELD_PATTERN.fullmatch(field)):
+        raise ValueError(f"未知视觉字段 · {field}")
+    box = Rect(*_numbers(row.get("roi"), 4, f"{field}.roi"))
+    if not bounds.encloses(box):
+        raise ValueError(f"区域必须完全位于客户区内 · {field}")
+    min_confidence = _threshold(row.get("min_confidence"), f"{field}.min_confidence")
+    min_margin = _threshold(row.get("min_margin"), f"{field}.min_margin")
+    rows = row.get("templates")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 16:
+        raise ValueError(f"区域需要 1 至 16 个模板 · {field}")
+    cost = box.width * box.height * len(rows)
+    if cost > budget:
+        raise ValueError("模板搜索预算过大，请缩小区域或减少模板")
+    templates = []
+    for item in rows:
+        if not isinstance(item, dict):
+            raise ValueError(f"模板需要 JSON 对象 · {field}")
+        value, session = item.get("value"), item.get("session")
+        if not isinstance(value, str) or not LABEL_PATTERN.fullmatch(value):
+            raise ValueError(f"模板标签需要小写英文、数字、下划线或短横线 · {field}")
+        if field == "hud.phase" and value not in {"day", "dusk", "night"}:
+            raise ValueError("昼夜阶段标签须为 day、dusk 或 night")
+        if field.startswith("resource.") and value != "present":
+            raise ValueError(f"画面资源使用 present 标签 · {field}")
+        if not isinstance(session, str) or not session.strip() or len(session) > 120:
+            raise ValueError(f"模板需要有效的采集会话标识 · {field}")
+        rgb = read_png(
+            local_png(directory, item.get("png")), max_width=box.width, max_height=box.height,
+        )
+        height, width = rgb.shape[:2]
+        if not (2 <= width <= box.width and 2 <= height <= box.height):
+            raise ValueError(f"模板须至少 2×2 像素并能放入区域 · {field}")
+        rgb.flags.writeable = False
+        templates.append(Template(value, rgb, session.strip()))
+    sizes = {item.rgb.shape for item in templates}
+    if len(sizes) != 1:
+        raise ValueError(f"同一区域的模板须使用相同尺寸 · {field}")
+    return Region(field, box, min_confidence, min_margin, tuple(templates)), cost
+
+
+class VisionProfile:
+    def __init__(self, path: Path):
+        settings = load_json(path)
+        self.width, self.height = _numbers(settings.get("frame_size"), 2, "frame_size")
+        if not (
+            0 < self.width <= 4096 and 0 < self.height <= 4096
+            and self.width * self.height <= MAX_PIXELS
+        ):
+            raise ValueError("视觉配置的客户区尺寸超出范围")
+        rows = settings.get("regions")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 32:
+            raise ValueError("视觉配置需要 1 至 32 个识别区域")
+        bounds = Rect(0, 0, self.width, self.height)
+        regions = []
+        budget = MAX_SEARCH_PIXELS
+        for row in rows:
+            region, cost = _region(row, bounds, path.parent, budget)
+            regions.append(region)
+            budget -= cost
+        self.regions = tuple(regions)
+        self.fields = tuple(region.field for region in self.regions)
+        if len(set(self.fields)) != len(self.fields):
+            raise ValueError("视觉配置含有重复字段")
+        templates = [item for region in self.regions for item in region.templates]
+        self.sessions = frozenset(item.session for item in templates)
+        image_digests = [pixel_digest(item.rgb) for item in templates]
+        self.template_digests = frozenset(image_digests)
+        fingerprint = json.dumps([settings, image_digests], sort_keys=True, ensure_ascii=False)
+        self.fingerprint = sha256(fingerprint.encode()).hexdigest()
+
+    def inspect(self, rgb: np.ndarray, *, frame_id: str, observed_at: float, source: str) -> VisualFrame:
+        if rgb.shape != (self.height, self.width, 3) or rgb.dtype != np.uint8:
+            fields = tuple(Observation(field, None, "frame_size_mismatch") for field in self.fields)
+        else:
+            fields = tuple(_match(rgb, region) for region in self.regions)
+        return VisualFrame(frame_id, observed_at, source, fields)
+
+
+def _match(rgb: np.ndarray, region: Region) -> Observation:
+    box = region.box
+    crop = rgb[box.top:box.bottom, box.left:box.right]
+    candidates = {}
+    for template in region.templates:
+        error = cv2.matchTemplate(crop, template.rgb, cv2.TM_SQDIFF)
+        distance, _, (x, y), _ = cv2.minMaxLoc(error)
+        confidence = max(0.0, 1 - sqrt(max(distance, 0) / template.rgb.size) / 255)
+        best = candidates.get(template.value)
+        if best is None or confidence > best[0]:
+            height, width = template.rgb.shape[:2]
+            left, top = box.left + x, box.top + y
+            candidates[template.value] = (confidence, Rect(left, top, left + width, top + height))
+
+    ranked = sorted(candidates, key=lambda name: candidates[name][0], reverse=True)
+    value = ranked[0]
+    confidence, location = candidates[value]
+    alternative = candidates[ranked[1]][0] if len(ranked) > 1 else None
+    reason = "matched"
+    if confidence < region.min_confidence:
+        reason = "low_confidence"
+    elif alternative is not None and confidence - alternative < region.min_margin:
+        reason = "conflicting"
+    return Observation(
+        region.field, value if reason == "matched" else None, reason,
+        confidence, location, alternative,
+    )
+
+
+def write_overlay(path: Path, rgb: np.ndarray, profile: VisionProfile, frame: VisualFrame) -> None:
+    image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    if rgb.shape == (profile.height, profile.width, 3):
+        for index, (region, item) in enumerate(zip(profile.regions, frame.observations, strict=True), 1):
+            color = (0, 200, 0) if item.value is not None else (0, 150, 255)
+            area = region.box
+            cv2.rectangle(image, (area.left, area.top), (area.right - 1, area.bottom - 1), color, 1)
+            if item.box:
+                match = item.box
+                cv2.rectangle(image, (match.left, match.top), (match.right - 1, match.bottom - 1), color, 2)
+            cv2.putText(
+                image, str(index), (area.left + 2, min(area.top + 16, profile.height - 1)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA,
+            )
+    ok, encoded = cv2.imencode(".png", image)
+    if not ok:
+        raise OSError("无法编码视觉标注 PNG")
+    path.write_bytes(encoded.tobytes())
