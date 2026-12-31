@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -148,7 +148,11 @@ def test_user_mouse_button_prevents_drag_before_move(control):
 def test_fault_cleanup_locks_between_press_and_release(control, mouse):
     from dontstarve_ai.faults import _cleanup_trial
 
-    _, backend, guard, frame, _ = control
+    clock, backend, guard, frame, _ = control
+    backend.identity_value = replace(backend.identity_value, executable="python.exe")
+    guard.binding = Binding(backend, backend.identity_value)
+    frame = replace(frame, snapshot=guard.binding.inspect())
+    guard.beat(clock(), frame)
     action = "click" if mouse else "tap"
     key = None if mouse else 65
     point = (120, 90) if mouse else None
@@ -161,6 +165,18 @@ def test_fault_cleanup_locks_between_press_and_release(control, mouse):
     assert guard.state == "locked" and guard.lock_reason == "cleanup_probe"
     assert guard.held is None and not guard.execute(request)
     assert [event[0] for event in backend.events] == (["move"] if mouse else []) + ["down", "up"]
+
+
+def test_cleanup_probe_rejects_game_target_before_sending(control):
+    from dontstarve_ai.faults import _cleanup_trial
+
+    _, backend, guard, frame, _ = control
+    arm(guard, key=65)
+    request = Request("probe", "tap", frame, 1.3, key=65)
+    hotkey = SimpleNamespace(poll=lambda: False)
+    assert not _cleanup_trial(guard, request, hotkey, lambda *args, **kwargs: None)
+    assert guard.lock_reason == "cleanup_probe_outside_rehearsal"
+    assert backend.events == []
 
 
 @pytest.mark.parametrize("case", ["tap", "click", "unverified", "replay", "early", "stop",

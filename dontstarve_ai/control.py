@@ -160,7 +160,7 @@ class Guard:
             raise WindowUnavailable("emergency_stop")
         return snapshot
 
-    def execute(self, request: Request) -> bool:
+    def execute(self, request: Request, *, cleanup_probe: bool = False) -> bool:
         self.request_id = request.id
         try:
             snapshot = self._before(request)
@@ -172,6 +172,8 @@ class Guard:
             ):
                 raise WindowUnavailable("action_outside_approval")
             self.used = True
+            if cleanup_probe and (request.action not in {"tap", "click"} or snapshot.identity.is_game):
+                raise WindowUnavailable("cleanup_probe_outside_rehearsal")
             if not self.log("input_request", "authorized", request_id=request.id, frame_id=request.frame.id):
                 return False
             if request.action == "click":
@@ -189,7 +191,7 @@ class Guard:
                 self._before(request, point)
                 if not self.backend.cursor_at(*point):
                     raise WindowUnavailable("cursor_moved")
-                self._press(request, "mouse", 1, point, 0)
+                self._press(request, "mouse", 1, point, 0, cleanup_probe=cleanup_probe)
             elif request.action in {"tap", "hold"}:
                 if request.key is None or not 1 <= request.key <= 254:
                     raise WindowUnavailable("unsupported_key")
@@ -198,7 +200,7 @@ class Guard:
                     or self.clock() + request.hold_ms / 1000 >= approval.expires
                 ):
                     raise WindowUnavailable("hold_not_validated_or_out_of_range")
-                self._press(request, "key", request.key, None, request.hold_ms)
+                self._press(request, "key", request.key, None, request.hold_ms, cleanup_probe=cleanup_probe)
             else:
                 raise WindowUnavailable("unsupported_action")
         except (WindowUnavailable, OSError, ValueError) as error:
@@ -213,7 +215,7 @@ class Guard:
             self.stop("journal_failed")
         return reported
 
-    def _press(self, request, kind, key, point, duration_ms):
+    def _press(self, request, kind, key, point, duration_ms, *, cleanup_probe):
         if self.backend.down(key):
             raise WindowUnavailable("already_physically_down")
         self._before(request, point)
@@ -222,6 +224,8 @@ class Guard:
         pressed = self.clock()
         self.held = Held(kind, key, point, pressed + duration_ms / 1000, pressed)
         self.cleanup_reported = False
+        if cleanup_probe:
+            raise WindowUnavailable("cleanup_probe")
         if not duration_ms:
             self._before(request, point)
             if not self._release():

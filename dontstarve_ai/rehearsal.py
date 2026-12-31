@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from time import monotonic
 from uuid import uuid4
@@ -13,9 +14,8 @@ from uuid import uuid4
 from .capture import Capture, MSSCapture
 from .control import Approval, Request
 from .diagnostics import Journal, write_input_report
-from .receipt import QueueReceipts, RehearsalIme, WindowReceipts, input_tag, rehearsal_passed
 from .windows import Binding, WinWindows
-from .worker import MAX_SAMPLES, InputTest
+from .worker import MAX_SAMPLES, InputTest, input_tag
 
 
 def observer_ready(windows, identity, side, handles, queue, receipts):
@@ -37,6 +37,8 @@ def receipt_name(layer, tagged, phase, on_side):
 
 
 def check_receipts(click, events, side_handles, released):
+    from .receipt import rehearsal_passed
+
     if any(handle in side_handles and tagged for _, _, handle, _, tagged in events):
         return "bystander_received_input"
     target = [event for _, layer, _, event, tagged in events if layer == "window" and tagged]
@@ -59,6 +61,9 @@ def main(argv=None):
     parser.add_argument("--samples", type=int, default=1, choices=range(1, MAX_SAMPLES + 1),
                         help="同一动作样本数，默认 1。多次演练须单独授权。")
     args = parser.parse_args(argv)
+    if find_spec(f"{__package__}.receipt") is None:
+        print("演练不可用 · 缺少 Windows 窗口消息回执模块", file=sys.stderr)
+        return 1
     if args.fault:
         if args.samples != 1:
             parser.error("故障场景使用固定次数")
@@ -80,6 +85,13 @@ def main(argv=None):
 
 
 def run_rehearsal(click: bool, *, diagnose=False, samples=1, fault=None) -> int:
+    try:
+        from .receipt import QueueReceipts, RehearsalIme, WindowReceipts
+        if fault:
+            from .faults import run_fault
+    except ImportError as error:
+        print(f"演练不可用 · {error}", file=sys.stderr)
+        return 1
     import tkinter as tk
     from .win_input import preflight
 
@@ -177,7 +189,6 @@ def run_rehearsal(click: bool, *, diagnose=False, samples=1, fault=None) -> int:
         backend = MSSCapture()
         capture = Capture(Binding(windows, identity), backend.grab)
         if fault:
-            from .faults import run_fault
             return run_fault(fault, journal, root, side, origin, status_text, windows,
                              identity, side_identity, side_handles, capture, ime,
                              receipts, queue, received, ready_to_monitor)

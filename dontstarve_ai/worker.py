@@ -9,11 +9,16 @@ from ctypes import wintypes as w
 from dataclasses import replace
 from multiprocessing import get_context
 from time import monotonic
+from zlib import crc32
 
 from .control import Approval, Guard, Request
 from .diagnostics import Journal
-from .receipt import input_tag
 from .windows import Binding, Identity, WinWindows, win_function
+
+
+def input_tag(request_id: str) -> int:
+    """为受控演练标记请求，跨进程、32/64 位均使用同一正整数。"""
+    return 0x50000000 | (crc32(request_id.encode("utf-8")) & 0x0fffffff)
 
 
 class StopHotkey:
