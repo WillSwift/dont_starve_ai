@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "mode": "synthetic",
+  "items": {"logs": 8, "rocks": 16, "fire_pit": 1},
+  "resources": [
+    {"id": "ground_logs", "method": "pick_up", "output": {"item_id": "logs", "quantity": 1}},
+    {"id": "ground_rocks", "method": "pick_up", "output": {"item_id": "rocks", "quantity": 1}}
+  ],
+  "recipes": [
+    {
+      "id": "build_fire_pit",
+      "ingredients": [{"item_id": "logs", "quantity": 2}, {"item_id": "rocks", "quantity": 12}],
+      "output": {"item_id": "fire_pit", "quantity": 1}
+    }
+  ]
+}

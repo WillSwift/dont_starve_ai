@@ -106,5 +106,14 @@
     "edition": "DS_ROG",
     "status": "待确认",
     "scope": "单机地表草丛的采集产出"
+  },
+  {
+    "id": "wiki_fire_pit",
+    "title": "Fire Pit",
+    "locator": "https://dontstarve.wiki.gg/wiki/Fire_Pit",
+    "received_on": "2027-01-01",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "Don't Starve 分页的火坑材料与持久建筑用途"
   }
 ]

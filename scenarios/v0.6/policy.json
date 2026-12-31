@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "mode": "synthetic",
+  "home": "home",
+  "destination": "ridge",
+  "build_recipe": "build_fire_pit",
+  "areas": {
+    "home": {"east": "grove"},
+    "grove": {"west": "home", "north": "ridge"},
+    "ridge": {"south": "grove"}
+  }
+}

@@ -131,5 +131,46 @@
         "照明"
       ]
     }
+  },
+  {
+    "id": "logs",
+    "edition": "DS_ROG",
+    "source_id": "wiki_fire_pit",
+    "location": "Don't Starve 分页合成材料及设施正文",
+    "status": "待确认",
+    "evidence": [],
+    "name": "木头",
+    "properties": {
+      "category": "材料"
+    }
+  },
+  {
+    "id": "rocks",
+    "edition": "DS_ROG",
+    "source_id": "wiki_fire_pit",
+    "location": "Don't Starve 分页合成材料及设施正文",
+    "status": "待确认",
+    "evidence": [],
+    "name": "石头",
+    "properties": {
+      "category": "材料"
+    }
+  },
+  {
+    "id": "fire_pit",
+    "edition": "DS_ROG",
+    "source_id": "wiki_fire_pit",
+    "location": "Don't Starve 分页合成材料及设施正文",
+    "status": "待确认",
+    "evidence": [],
+    "name": "火坑",
+    "properties": {
+      "category": "可放置建筑",
+      "uses": [
+        "照明",
+        "供暖",
+        "火源烹饪"
+      ]
+    }
   }
 ]

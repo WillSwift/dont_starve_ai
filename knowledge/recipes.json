@@ -63,5 +63,28 @@
       "item_id": "torch",
       "quantity": 1
     }
+  },
+  {
+    "id": "build_fire_pit",
+    "edition": "DS_ROG",
+    "source_id": "wiki_fire_pit",
+    "location": "Don't Starve 分页合成材料及设施正文",
+    "status": "待确认",
+    "evidence": [],
+    "ingredients": [
+      {
+        "item_id": "logs",
+        "quantity": 2
+      },
+      {
+        "item_id": "rocks",
+        "quantity": 12
+      }
+    ],
+    "station": null,
+    "output": {
+      "item_id": "fire_pit",
+      "quantity": 1
+    }
   }
 ]
