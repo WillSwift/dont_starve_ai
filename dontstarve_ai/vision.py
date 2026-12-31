@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .capture import rgb_digest
 from .visual_state import Observation, VisualFrame
 from .windows import Rect
 
@@ -98,9 +99,7 @@ def read_png(path: Path, *, max_width: int = 4096, max_height: int = 4096) -> np
 
 def pixel_digest(rgb: np.ndarray) -> str:
     height, width = rgb.shape[:2]
-    digest = sha256(struct.pack(">II", width, height))
-    digest.update(np.ascontiguousarray(rgb))
-    return digest.hexdigest()
+    return rgb_digest(np.ascontiguousarray(rgb), width, height)
 
 
 def _numbers(value, count: int, name: str) -> list[int]:

@@ -12,6 +12,7 @@ from time import monotonic, sleep
 from uuid import uuid4
 
 from .capture import Capture, MSSCapture
+from .capture_series import CaptureSeries, valid_session
 from .diagnostics import Benchmark, Journal, WorkingSet, write_input_report
 from .windows import Binding, WindowUnavailable, WinWindows
 
@@ -26,7 +27,11 @@ def parse_args(argv=None):
     observe.add_argument("--audio-device", type=int)
     observe.add_argument("--preview", action="store_true")
     observe.add_argument("--vision-profile", type=Path, help="启用指定配置的只读视觉识别")
-    observe.add_argument("--save", action="store_true", help="从采集开始后保存第一个有效帧")
+    screenshot = observe.add_mutually_exclusive_group()
+    screenshot.add_argument("--save", action="store_true", help="从采集开始后保存第一个有效帧")
+    screenshot.add_argument("--sample-count", type=int, help="批量保留有效截图的上限，1 至 300 张")
+    observe.add_argument("--sample-interval", type=int, help="两次批量写入尝试之间的最短间隔，1 至 300 秒，默认 5 秒")
+    observe.add_argument("--sample-session", help="批量采集会话标识")
     observe.add_argument("--delay", type=int, default=5, help="启动采集前的手动切换窗口时间")
     observe.add_argument("--seconds", type=int, default=60)
     observe.add_argument("--game-version", default="unknown")
@@ -51,6 +56,19 @@ def parse_args(argv=None):
         not 0 <= args.delay <= 60 or not 1 <= args.seconds <= 3600
     ):
         parser.error("观察时长范围为 1 至 3600 秒，启动等待范围为 0 至 60 秒。")
+    if args.command == "observe":
+        if args.sample_count is None:
+            if args.sample_session is not None or args.sample_interval is not None:
+                observe.error("采集会话及间隔参数需要 --sample-count。")
+        else:
+            if not 1 <= args.sample_count <= 300:
+                observe.error("批量截图上限范围为 1 至 300 张。")
+            if not valid_session(args.sample_session):
+                observe.error("批量采集需要 --sample-session，使用 1 至 80 个 ASCII 字母、数字、短横线或下划线，以字母或数字开头。")
+            if args.sample_interval is None:
+                args.sample_interval = 5
+            if not 1 <= args.sample_interval <= 300:
+                observe.error("批量截图间隔范围为 1 至 300 秒。")
     return args
 
 
@@ -125,6 +143,9 @@ def observe(args, windows, candidate) -> int:
         from .vision_runtime import LiveVision
 
         visual = LiveVision(args.vision_profile, journal)
+    series = None
+    if args.sample_count is not None:
+        series = CaptureSeries(journal, args.sample_session, args.sample_count, args.sample_interval, clock=monotonic)
     endpoint = None
     status = "音频未选择"
     audio_failed = False
@@ -180,6 +201,8 @@ def observe(args, windows, candidate) -> int:
                         journal("screenshot", "failed", reason=str(error))
                     else:
                         journal("screenshot", "saved", frame_id=frame.id, path=str(saved))
+                if series:
+                    series.sample(capture, deadline=benchmark.start + args.seconds)
                 if visual:
                     visual.sample(capture.latest, capture.status)
             if sound and now >= next_audio:
@@ -213,7 +236,7 @@ def observe(args, windows, candidate) -> int:
         report = benchmark.report(
             acceptance_eligible=bool(
                 completed and args.seconds >= 600 and args.preview and endpoint and not audio_failed
-                and visual is None
+                and visual is None and series is None
                 and last_snapshot and last_snapshot.geometry.desktop_rect.width == 1280
                 and last_snapshot.geometry.desktop_rect.height == 720
                 and args.game_version != "unknown" and audio_blocks
@@ -230,6 +253,9 @@ def observe(args, windows, candidate) -> int:
         )
         if visual:
             report["vision"] = visual.summary()
+        if series:
+            report["dataset"] = series.summary()
+            print(f"批量截图 · 已保存 {series.saved}/{series.limit} 张")
         (journal.directory / "report.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )

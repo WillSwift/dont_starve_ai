@@ -5,11 +5,22 @@ from __future__ import annotations
 import os
 import tempfile
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+from struct import pack
 from time import monotonic
 from uuid import uuid4
 
 from .windows import Binding, Rect, Snapshot, WindowUnavailable
+
+
+SAVE_MAX_AGE = 0.5
+
+
+def rgb_digest(rgb, width: int, height: int) -> str:
+    digest = sha256(pack(">II", width, height))
+    digest.update(rgb)
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -53,7 +64,7 @@ class Capture:
 
     def save(self, directory: Path) -> Path:
         frame = self.latest
-        if frame is None or not 0 <= self.clock() - frame.started <= 0.5:
+        if frame is None or not 0 <= self.clock() - frame.started <= SAVE_MAX_AGE:
             self.latest = None
             raise WindowUnavailable("no_current_frame")
         self._check_save_window(frame)
@@ -69,6 +80,9 @@ class Capture:
                 temporary = Path(file.name)
                 file.write(png)
             self._check_save_window(frame)
+            if not 0 <= self.clock() - frame.started <= SAVE_MAX_AGE:
+                self.latest = None
+                raise WindowUnavailable("no_current_frame")
             os.replace(temporary, path)
         finally:
             if temporary is not None:
