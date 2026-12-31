@@ -75,6 +75,10 @@ openspec list --specs
 
 使用 `survival-replay` 核对食物、照明和可见出口的调度，以及前三夜的证据。见 [V0.5 复现记录](docs/v0.5-survival-replay.md)。
 
+## V0.6 离线基地与撤离
+
+使用 `base-replay` 逐帧核对放置、到访、归返和危险撤离。见 [V0.6 复现记录](docs/v0.6-base-replay.md)。
+
 ## 项目导航
 
 - [开发规则与安全边界](AGENTS.md)

@@ -10,10 +10,8 @@ from pathlib import Path
 from .action_replay import Intent, Sample
 from .harvest import ACTION_SECONDS, PlannedAction, craft_item, pick_resource
 from .inventory import Inventory
-from .planning_knowledge import ID_PATTERN, Catalog, Recipe
-
-
-DIRECTIONS = ("north", "east", "south", "west")
+from .navigation import area_graph, visible_exits
+from .planning_knowledge import Catalog, Recipe
 
 
 @dataclass(frozen=True)
@@ -43,16 +41,7 @@ class SurvivalPolicy:
         critical, eat = data.get("critical_below"), data.get("eat_below")
         if type(critical) is not int or type(eat) is not int or not 1 <= critical < eat <= 200:
             raise ValueError("饥饿阈值须为有序正整数且不超过 200")
-        areas = data.get("areas")
-        if not isinstance(areas, dict) or not 1 <= len(areas) <= 32:
-            raise ValueError("生存策略需要 1 至 32 个合成区域")
-        for area, exits in areas.items():
-            if not ID_PATTERN.fullmatch(area) or not isinstance(exits, dict):
-                raise ValueError("区域标识或相邻表无效")
-            for direction, neighbor in exits.items():
-                if direction not in DIRECTIONS or not isinstance(neighbor, str) or neighbor == area or neighbor not in areas:
-                    raise ValueError(f"区域的方向或目的地无效 · {area}")
-        return cls(food, recipe, eat, critical, areas)
+        return cls(food, recipe, eat, critical, area_graph(data.get("areas")))
 
 
 def _number(value, limit: int) -> int | None:
@@ -86,15 +75,10 @@ def _explore(policy: SurvivalPolicy, sample: Sample, visits: Counter[str]) -> tu
     area = sample.fields.get("nav.area")
     if area not in policy.areas:
         return None, "area_unknown"
-    exits = policy.areas[area]
-    routes = [
-        (visits[exits[direction]], index, direction, exits[direction])
-        for index, direction in enumerate(DIRECTIONS)
-        if direction in exits and sample.fields.get(f"nav.{direction}") == "open"
-    ]
+    routes = list(visible_exits(policy.areas, sample))
     if not routes:
         return None, "no_visible_exit"
-    _, _, direction, destination = min(routes)
+    direction, destination = min(routes, key=lambda route: visits[route[1]])
     field = f"nav.{direction}"
     intent = Intent(
         f"explore.{direction}", {"nav.area": area, field: "open", "world.light": "lit"},

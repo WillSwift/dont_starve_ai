@@ -21,9 +21,13 @@ from .windows import Rect
 MAX_PIXELS = 3840 * 2160
 MAX_PNG_BYTES = 32 * 1024 * 1024
 MAX_SEARCH_PIXELS = 8_000_000
-HUD_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity", "hud.hand", "nav.area"})
-SURVIVAL_LABELS = {
+FIXED_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity", "hud.hand", "nav.area"})
+STATE_OPTIONS = {
     "world.light": frozenset({"lit", "dark"}),
+    "risk.level": frozenset({"clear", "near"}),
+    "base.site": frozenset({"clear", "blocked"}),
+    "base.structure": frozenset({"present", "absent"}),
+    **{f"escape.{direction}": frozenset({"safe", "unsafe"}) for direction in ("north", "east", "south", "west")},
     **{f"nav.{direction}": frozenset({"open", "blocked"}) for direction in ("north", "east", "south", "west")},
 }
 FIELD_PATTERN = re.compile(r"(?:inventory\.(?:0[1-9]|1[0-9]|20)|(?:resource|craft)\.[a-z][a-z0-9_]{0,39})")
@@ -123,7 +127,7 @@ def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, in
         raise ValueError("每个视觉区域需要一个 JSON 对象")
     field = row.get("field")
     if not isinstance(field, str) or (
-        field not in HUD_FIELDS and field not in SURVIVAL_LABELS and not FIELD_PATTERN.fullmatch(field)
+        field not in FIXED_FIELDS and field not in STATE_OPTIONS and not FIELD_PATTERN.fullmatch(field)
     ):
         raise ValueError(f"未知视觉字段 · {field}")
     box = Rect(*_numbers(row.get("roi"), 4, f"{field}.roi"))
@@ -150,8 +154,8 @@ def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, in
             raise ValueError(f"画面资源使用 present 标签 · {field}")
         if field.startswith("craft.") and value not in {"available", "blocked"}:
             raise ValueError(f"制作状态使用 available 或 blocked 标签 · {field}")
-        if field in SURVIVAL_LABELS and value not in SURVIVAL_LABELS[field]:
-            raise ValueError(f"无效生存状态标签 · {field}={value}")
+        if field in STATE_OPTIONS and value not in STATE_OPTIONS[field]:
+            raise ValueError(f"无效状态标签 · {field}={value}")
         if not isinstance(session, str) or not session.strip() or len(session) > 120:
             raise ValueError(f"模板需要有效的采集会话标识 · {field}")
         rgb = read_png(
