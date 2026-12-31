@@ -40,5 +40,28 @@
       "item_id": "axe",
       "quantity": 1
     }
+  },
+  {
+    "id": "craft_torch",
+    "edition": "DS_ROG",
+    "source_id": "wiki_torch",
+    "location": "Don't Starve 分页的配方与制作等级",
+    "status": "待确认",
+    "evidence": [],
+    "ingredients": [
+      {
+        "item_id": "cut_grass",
+        "quantity": 2
+      },
+      {
+        "item_id": "twigs",
+        "quantity": 2
+      }
+    ],
+    "station": null,
+    "output": {
+      "item_id": "torch",
+      "quantity": 1
+    }
   }
 ]

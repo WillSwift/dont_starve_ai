@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "mode": "synthetic",
+  "items": {"twigs": 4, "cut_grass": 4, "berries": 4, "torch": 1},
+  "resources": [
+    {"id": "sapling", "method": "harvest", "output": {"item_id": "twigs", "quantity": 1}},
+    {"id": "grass", "method": "harvest", "output": {"item_id": "cut_grass", "quantity": 1}},
+    {"id": "berry_bush", "method": "harvest", "output": {"item_id": "berries", "quantity": 1}}
+  ],
+  "recipes": [
+    {
+      "id": "craft_torch",
+      "ingredients": [{"item_id": "twigs", "quantity": 2}, {"item_id": "cut_grass", "quantity": 2}],
+      "output": {"item_id": "torch", "quantity": 1}
+    }
+  ]
+}

@@ -26,5 +26,19 @@
       "item_id": "flint",
       "quantity": 1
     }
+  },
+  {
+    "id": "grass",
+    "edition": "DS_ROG",
+    "source_id": "wiki_grass_tuft",
+    "location": "单机正文采集产出",
+    "status": "待确认",
+    "evidence": [],
+    "observation_field": "resource.grass",
+    "method": "harvest",
+    "output": {
+      "item_id": "cut_grass",
+      "quantity": 1
+    }
   }
 ]

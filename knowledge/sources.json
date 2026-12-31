@@ -88,5 +88,23 @@
     "edition": "DS_ROG",
     "status": "待确认",
     "scope": "Don't Starve 分页的地表散落燧石"
+  },
+  {
+    "id": "wiki_torch",
+    "title": "Torch",
+    "locator": "https://dontstarve.wiki.gg/wiki/Torch",
+    "received_on": "2027-01-01",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "Don't Starve 分页火把材料、制作等级及手持照明"
+  },
+  {
+    "id": "wiki_grass_tuft",
+    "title": "Grass",
+    "locator": "https://dontstarve.wiki.gg/wiki/Grass",
+    "received_on": "2027-01-01",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "单机地表草丛的采集产出"
   }
 ]
