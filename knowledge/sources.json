@@ -61,5 +61,32 @@
     "edition": "DS_ROG",
     "status": "待确认",
     "scope": "单机版，取森林世界猎犬及巨人国四季中的变体"
+  },
+  {
+    "id": "wiki_axe",
+    "title": "斧头",
+    "locator": "https://dontstarve.wiki.gg/zh/wiki/斧头?variant=zh-cn",
+    "received_on": "2027-01-01",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "单机条目的工具用途、材料与制作等级"
+  },
+  {
+    "id": "wiki_sapling",
+    "title": "树苗",
+    "locator": "https://dontstarve.wiki.gg/zh/wiki/树苗?variant=zh-hans",
+    "received_on": "2027-01-01",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "单机条目的树苗采摘与树枝产出"
+  },
+  {
+    "id": "wiki_flint",
+    "title": "Flint",
+    "locator": "https://dontstarve.wiki.gg/wiki/Flint",
+    "received_on": "2027-01-01",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "Don't Starve 分页的地表散落燧石"
   }
 ]

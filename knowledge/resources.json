@@ -1,0 +1,30 @@
+[
+  {
+    "id": "sapling",
+    "edition": "DS_ROG",
+    "source_id": "wiki_sapling",
+    "location": "树苗采摘",
+    "status": "待确认",
+    "evidence": [],
+    "observation_field": "resource.sapling",
+    "method": "harvest",
+    "output": {
+      "item_id": "twigs",
+      "quantity": 1
+    }
+  },
+  {
+    "id": "ground_flint",
+    "edition": "DS_ROG",
+    "source_id": "wiki_flint",
+    "location": "Don't Starve 分页地表燧石",
+    "status": "待确认",
+    "evidence": [],
+    "observation_field": "resource.ground_flint",
+    "method": "pick_up",
+    "output": {
+      "item_id": "flint",
+      "quantity": 1
+    }
+  }
+]

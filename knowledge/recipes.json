@@ -17,5 +17,28 @@
       "item_id": "roasted_berries",
       "quantity": 1
     }
+  },
+  {
+    "id": "craft_axe",
+    "edition": "DS_ROG",
+    "source_id": "wiki_axe",
+    "location": "合成材料与制作等级",
+    "status": "待确认",
+    "evidence": [],
+    "ingredients": [
+      {
+        "item_id": "twigs",
+        "quantity": 1
+      },
+      {
+        "item_id": "flint",
+        "quantity": 1
+      }
+    ],
+    "station": null,
+    "output": {
+      "item_id": "axe",
+      "quantity": 1
+    }
   }
 ]

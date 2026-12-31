@@ -9,6 +9,7 @@
 | [sources.json](sources.json) | 来源 | title、locator、received_on、edition |
 | [mechanics.json](mechanics.json) | 机制 | conditions、effect |
 | [recipes.json](recipes.json) | 合成 | ingredients（物品 ID 与数量）、station、output（物品 ID 与数量） |
+| [resources.json](resources.json) | 可见资源 | observation_field、method、output |
 | [items.json](items.json) | 物品 | name、properties（数值附单位） |
 | [creatures.json](creatures.json) | 生物与怪物 | trigger、behavior、response |
 | [strategies.json](strategies.json) | 生存策略 | prerequisites、steps、abort_if、depends_on |
@@ -34,3 +35,5 @@
 
 4. 新记录默认“待确认”。来源核实仅代表出处可靠。知识须在对应版本复核，evidence 记录日期、版本、前提、复现步骤、观察结果及截图或音频索引后方可标“已验证”。冲突时保留各自出处，退回“待确认”，注明差异。已证伪记录标“已否定”并保留依据。
 5. 运行时只允许使用 DS_ROG 已验证知识，所依赖条目也须满足该条件。变更时检查 ID 唯一、引用完整、版本一致和证据可追溯。自动校验尚未实现。
+
+V0.4 的树苗、地表燧石和斧头条目仍待巨人国实机复核。离线用例在 `scenarios/v0.4/` 声明独立的合成目录及假设，不能作为游戏知识证据。

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "mode": "synthetic",
+  "items": {"twigs": 4, "flint": 4, "axe": 1},
+  "resources": [
+    {"id": "sapling", "method": "harvest", "output": {"item_id": "twigs", "quantity": 1}},
+    {"id": "ground_flint", "method": "pick_up", "output": {"item_id": "flint", "quantity": 1}}
+  ],
+  "recipes": [
+    {
+      "id": "craft_axe",
+      "ingredients": [{"item_id": "twigs", "quantity": 1}, {"item_id": "flint", "quantity": 1}],
+      "output": {"item_id": "axe", "quantity": 1}
+    }
+  ]
+}

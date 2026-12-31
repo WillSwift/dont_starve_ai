@@ -68,5 +68,41 @@
         "unit": "倍（相对未烹饪浆果）"
       }
     }
+  },
+  {
+    "id": "twigs",
+    "edition": "DS_ROG",
+    "source_id": "wiki_sapling",
+    "location": "正文及信息框",
+    "status": "待确认",
+    "evidence": [],
+    "name": "树枝",
+    "properties": {
+      "category": "材料"
+    }
+  },
+  {
+    "id": "flint",
+    "edition": "DS_ROG",
+    "source_id": "wiki_flint",
+    "location": "正文及信息框",
+    "status": "待确认",
+    "evidence": [],
+    "name": "燧石",
+    "properties": {
+      "category": "材料"
+    }
+  },
+  {
+    "id": "axe",
+    "edition": "DS_ROG",
+    "source_id": "wiki_axe",
+    "location": "正文及信息框",
+    "status": "待确认",
+    "evidence": [],
+    "name": "斧头",
+    "properties": {
+      "category": "工具"
+    }
   }
 ]
