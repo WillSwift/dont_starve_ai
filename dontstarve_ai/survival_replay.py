@@ -92,7 +92,7 @@ class SurvivalReplay:
             self._advance(Event(event.at))
             return
         self.latest_at = sample.observed_at
-        self.inventory = Inventory.read(sample.fields, self.slots, self.catalog)
+        self.inventory = Inventory.read(sample, self.slots, self.catalog)
         view = SurvivalView.read(sample)
         if view.hunger == 0 or view.health == 0:
             self._stop(event.at, "no_hunger" if view.hunger == 0 else "no_health", frame_id=sample.frame_id)
@@ -160,7 +160,7 @@ class SurvivalReplay:
             elif view.hunger > int(self.pending.intent.preconditions["hud.hunger"]):
                 rise = "yes"
         fields["effect.hunger_risen"] = rise
-        return Sample(sample.frame_id, sample.observed_at, fields, sample.boxes)
+        return Sample(sample.frame_id, sample.observed_at, fields, sample.boxes, sample.reasons)
 
     def _issue(self, at: float, sample: Sample, plan: PlannedAction) -> None:
         if self.actions >= MAX_ACTIONS:

@@ -57,7 +57,7 @@ class TaskReplay:
         projected = None
         if sample is not None:
             self.latest_at = sample.observed_at
-            self.inventory = Inventory.read(sample.fields, self.slots, self.catalog)
+            self.inventory = Inventory.read(sample, self.slots, self.catalog)
             projected = project(sample, self.inventory, self.catalog)
 
         if self.pending is not None:

@@ -62,6 +62,7 @@ class Sample:
     observed_at: float
     fields: dict[str, str | None]
     boxes: dict[str, Rect] = field(default_factory=dict)
+    reasons: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,7 @@ def _sample(data: dict) -> Sample:
     fields = data.get("fields")
     if not isinstance(fields, dict):
         raise ValueError("视觉事件缺少 fields")
-    values, boxes = {}, {}
+    values, boxes, reasons = {}, {}, {}
     for field, item in fields.items():
         if not isinstance(item, dict) or "value" not in item:
             raise ValueError(f"视觉观测缺少字段值 · {field}")
@@ -132,11 +133,13 @@ def _sample(data: dict) -> Sample:
             raise ValueError(f"视觉字段值须为标签或 null · {field}")
         # 早期手工轨迹仅声明匹配结果。带置信度的日志必须提供有效分数。
         valid = "confidence" not in item or valid_confidence(item["confidence"])
-        values[field] = tag if valid and item.get("reason") == "matched" else None
+        reason = item.get("reason")
+        reasons[field] = reason if valid and isinstance(reason, str) else "invalid_evidence"
+        values[field] = tag if reasons[field] == "matched" else None
         box = _box(item.get("box")) if values[field] is not None else None
         if box is not None:
             boxes[field] = box
-    return Sample(frame_id, observed_at, values, boxes)
+    return Sample(frame_id, observed_at, values, boxes, reasons)
 
 
 def _box(data) -> Rect | None:

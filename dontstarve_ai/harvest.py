@@ -27,13 +27,15 @@ def target_field(resource_id: str) -> str:
 
 def project(sample: Sample, inventory: Inventory | None, catalog: Catalog) -> Sample:
     fields = dict(sample.fields)
+    if inventory is not None:
+        fields.update(inventory.slots)
     counts = inventory.counts if inventory is not None else None
     fields.update({f"stock.{item}": str(counts[item]) if counts is not None else None for item in catalog.stack_limits})
     for identifier in catalog.resources:
         field = f"resource.{identifier}"
         box = sample.boxes.get(field) if fields.get(field) == "present" else None
         fields[target_field(identifier)] = f"{box.left},{box.top},{box.right},{box.bottom}" if box else None
-    return Sample(sample.frame_id, sample.observed_at, fields, sample.boxes)
+    return Sample(sample.frame_id, sample.observed_at, fields, sample.boxes, sample.reasons)
 
 
 def pick_resource(

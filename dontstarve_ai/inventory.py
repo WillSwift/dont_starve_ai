@@ -6,10 +6,13 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
-from .planning_knowledge import Amount, Catalog
+from .action_replay import Sample
+from .planning_knowledge import Amount, Catalog, ID_PATTERN
 
 
 STACK_PATTERN = re.compile(r"([a-z][a-z0-9_]{0,39})-([1-9][0-9]?)")
+COUNT_PATTERN = re.compile(r"[1-9][0-9]?")
+CONFLICTING_REASONS = {"conflicting", "invalid_evidence"}
 
 
 @dataclass(frozen=True)
@@ -18,21 +21,37 @@ class Inventory:
     stacks: tuple[Amount, ...]
 
     @classmethod
-    def read(cls, fields: dict[str, str | None], slots: tuple[str, ...], catalog: Catalog) -> Inventory | None:
+    def read(cls, sample: Sample, slots: tuple[str, ...], catalog: Catalog) -> Inventory | None:
         values = {}
         stacks = []
         for slot in slots:
-            value = fields.get(slot)
-            if value != "empty":
-                parsed = STACK_PATTERN.fullmatch(value) if isinstance(value, str) else None
-                if parsed is None:
+            value = sample.fields.get(slot)
+            count_field = f"inventory_count.{slot.rsplit('.', 1)[1]}"
+            digit = sample.fields.get(count_field)
+            if (
+                sample.reasons.get(count_field) in CONFLICTING_REASONS
+                or (digit is not None and not COUNT_PATTERN.fullmatch(digit))
+            ):
+                return None
+            if value == "empty" and digit is None:
+                values[slot] = value
+                continue
+            if value is None or value == "empty":
+                return None
+            combined = STACK_PATTERN.fullmatch(value)
+            if combined:
+                item, count = combined.groups()
+                if digit is not None and digit != count:
                     return None
-                item, raw_count = parsed.groups()
-                count = int(raw_count)
-                if item in catalog.stack_limits and count > catalog.stack_limits[item]:
-                    return None
-                stacks.append(Amount(item, count))
-            values[slot] = value
+            elif ID_PATTERN.fullmatch(value) and digit is not None:
+                item, count = value, digit
+            else:
+                return None
+            quantity = int(count)
+            if item in catalog.stack_limits and quantity > catalog.stack_limits[item]:
+                return None
+            stacks.append(Amount(item, quantity))
+            values[slot] = f"{item}-{count}"
         return cls(values, tuple(stacks))
 
     @property

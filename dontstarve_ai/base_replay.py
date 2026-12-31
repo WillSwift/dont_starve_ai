@@ -128,7 +128,7 @@ class BaseReplay:
             return
 
         self.latest_at = sample.observed_at
-        self.inventory = Inventory.read(sample.fields, self.slots, self.catalog)
+        self.inventory = Inventory.read(sample, self.slots, self.catalog)
         risk = sample.fields.get("risk.level")
         area = sample.fields.get("nav.area")
         if risk not in {"clear", "near"} or area not in self.policy.areas:
@@ -197,7 +197,7 @@ class BaseReplay:
         fields = dict(projected.fields)
         box = sample.boxes.get("base.site") if fields.get("base.site") == "clear" else None
         fields["base.site_pos"] = f"{box.left},{box.top},{box.right},{box.bottom}" if box else None
-        return Sample(sample.frame_id, sample.observed_at, fields, sample.boxes)
+        return Sample(sample.frame_id, sample.observed_at, fields, sample.boxes, sample.reasons)
 
     @staticmethod
     def _invalid(plan: PlannedAction, sample: Sample) -> bool:

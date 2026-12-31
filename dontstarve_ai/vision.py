@@ -21,6 +21,7 @@ from .windows import Rect
 MAX_PIXELS = 3840 * 2160
 MAX_PNG_BYTES = 32 * 1024 * 1024
 MAX_SEARCH_PIXELS = 8_000_000
+MAX_REGIONS = 64
 FIXED_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity", "hud.hand", "nav.area"})
 STATE_OPTIONS = {
     "world.light": frozenset({"lit", "dark"}),
@@ -30,7 +31,7 @@ STATE_OPTIONS = {
     **{f"escape.{direction}": frozenset({"safe", "unsafe"}) for direction in ("north", "east", "south", "west")},
     **{f"nav.{direction}": frozenset({"open", "blocked"}) for direction in ("north", "east", "south", "west")},
 }
-FIELD_PATTERN = re.compile(r"(?:inventory\.(?:0[1-9]|1[0-9]|20)|(?:resource|craft)\.[a-z][a-z0-9_]{0,39})")
+FIELD_PATTERN = re.compile(r"(?:(?:inventory|inventory_count)\.(?:0[1-9]|1[0-9]|20)|(?:resource|craft)\.[a-z][a-z0-9_]{0,39})")
 LABEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -154,6 +155,8 @@ def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, in
             raise ValueError(f"画面资源使用 present 标签 · {field}")
         if field.startswith("craft.") and value not in {"available", "blocked"}:
             raise ValueError(f"制作状态使用 available 或 blocked 标签 · {field}")
+        if field.startswith("inventory_count.") and not re.fullmatch(r"[1-9][0-9]?", value):
+            raise ValueError(f"库存数量标签须为 1 至 99 · {field}")
         if field in STATE_OPTIONS and value not in STATE_OPTIONS[field]:
             raise ValueError(f"无效状态标签 · {field}={value}")
         if not isinstance(session, str) or not session.strip() or len(session) > 120:
@@ -250,8 +253,8 @@ class VisionProfile:
         ):
             raise ValueError("视觉配置的客户区尺寸超出范围")
         rows = settings.get("regions")
-        if not isinstance(rows, list) or not 1 <= len(rows) <= 32:
-            raise ValueError("视觉配置需要 1 至 32 个识别区域")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_REGIONS:
+            raise ValueError(f"视觉配置需要 1 至 {MAX_REGIONS} 个识别区域")
         bounds = Rect(0, 0, self.width, self.height)
         regions = []
         budget = MAX_SEARCH_PIXELS
@@ -263,6 +266,9 @@ class VisionProfile:
         self.fields = tuple(region.field for region in self.regions)
         if len(set(self.fields)) != len(self.fields):
             raise ValueError("视觉配置含有重复字段")
+        for field in self.fields:
+            if field.startswith("inventory_count.") and field.replace("inventory_count.", "inventory.", 1) not in self.fields:
+                raise ValueError(f"库存数量区域需要对应的库存格 · {field}")
         templates = [item for region in self.regions for item in region.templates]
         self._searches = {}
         remaining = SPECTRUM_CACHE_BYTES
