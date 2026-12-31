@@ -19,7 +19,9 @@ from dontstarve_ai.windows import Candidate, Geometry, Identity, Rect, WindowUna
 
 
 def write_png(path, rgb):
-    assert cv2.imwrite(str(path), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+    ok, content = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+    assert ok
+    path.write_bytes(content.tobytes())
 
 
 def write_json(path, obj):
@@ -76,6 +78,42 @@ def test_profile_matches_and_locates_only_configured_regions(profile_path):
     absent = profile.inspect(rgb, frame_id="f2", observed_at=11, source="png")
     assert absent.observations[1].value is None
     assert absent.observations[1].reason == "low_confidence"
+
+
+def test_calibrated_status_bars_and_inventory_use_independent_template_labels(tmp_path):
+    rgb = np.zeros((48, 80, 3), dtype=np.uint8)
+    fields = {
+        "hud.day": ("1", "2"),
+        "hud.health": ("100", "75"),
+        "hud.hunger": ("medium", "low"),
+        "hud.sanity": ("medium", "full"),
+        "inventory.01": ("empty", "twigs"),
+        "inventory.02": ("berries", "empty"),
+    }
+    rows = []
+    for index, (field, (baseline, current)) in enumerate(fields.items()):
+        left = index * 10
+        base_rgb, current_rgb = pattern(index * 2), pattern(index * 2 + 1)
+        write_png(tmp_path / f"base-{index}.png", base_rgb)
+        write_png(tmp_path / f"current-{index}.png", current_rgb)
+        rgb[:5, left:left + 6] = current_rgb
+        rows.append({
+            "field": field, "roi": [left, 0, left + 6, 5],
+            "min_confidence": 0.98, "min_margin": 0.03, "templates": [
+                {"value": baseline, "session": "calibration-2", "png": f"base-{index}.png"},
+                {"value": current, "session": "calibration-2", "png": f"current-{index}.png"},
+            ],
+        })
+    profile_path = tmp_path / "status-profile.json"
+    write_json(profile_path, {"version": 1, "frame_size": [80, 48], "regions": rows})
+    profile = VisionProfile(profile_path)
+    frame = profile.inspect(rgb, frame_id="status", observed_at=0, source="png")
+    tracker = StateTracker(profile.fields)
+    assert tracker.ingest(frame, now=0)
+    state = tracker.snapshot(0)
+    assert {key: obs.value for key, obs in state.fields.items()} == {
+        field: values[1] for field, values in fields.items()
+    }
 
 
 def test_profile_conflict_and_size_mismatch(profile_path):
@@ -299,4 +337,5 @@ def test_observe_cli_clears_on_focus_loss_and_replay_stops(tmp_path, profile_pat
     assert cli.main(["action-replay", "--intent", str(intent), "--trace", str(directory / "observe.jsonl")]) == 2
     replay = json.loads(capsys.readouterr().out)
     assert replay["reason"] == "visual_state_lost"
-    assert replay["events"][0]["frame_id"] == rows[first_loss - 2]["frame_id"]
+    first_observation = next(row for row in rows if row["result"] == "observed")
+    assert replay["events"][0]["frame_id"] == first_observation["frame_id"]
