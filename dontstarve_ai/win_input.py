@@ -1,6 +1,7 @@
 """独立测试进程使用的 Windows 输入底层。"""
 
 import ctypes as c
+import os
 from ctypes import wintypes as w
 
 from .control import normalize_desktop
@@ -29,17 +30,66 @@ class LastInput(c.Structure):
     _fields_ = [("size", w.UINT), ("time", w.DWORD)]
 
 
+def integrity_level(windows, pid: int) -> int | None:
+    security = c.WinDLL("advapi32", use_last_error=True)
+    token_open = win_function(security, "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD, c.POINTER(w.HANDLE))
+    token_info = win_function(security, "GetTokenInformation", w.BOOL, w.HANDLE, c.c_int,
+                              w.LPVOID, w.DWORD, c.POINTER(w.DWORD))
+    sid_count = win_function(security, "GetSidSubAuthorityCount", c.POINTER(c.c_ubyte), w.LPVOID)
+    sid_part = win_function(security, "GetSidSubAuthority", c.POINTER(w.DWORD), w.LPVOID, w.DWORD)
+    process = windows.open_process(0x1000, False, pid)
+    token = w.HANDLE()
+    if not process:
+        return None
+    try:
+        if not token_open(process, 0x0008, c.byref(token)):
+            return None
+        size = w.DWORD()
+        token_info(token, 25, None, 0, c.byref(size))
+        if not size.value:
+            return None
+        data = c.create_string_buffer(size.value)
+        if not token_info(token, 25, data, size.value, c.byref(size)):
+            return None
+        sid = c.cast(data, c.POINTER(w.LPVOID))[0]
+        count = sid_count(sid)[0] if sid else 0
+        return sid_part(sid, count - 1)[0] if count else None
+    finally:
+        if token:
+            windows.close_handle(token)
+        windows.close_handle(process)
+
+
+def preflight(windows, identity, key: int | None) -> dict:
+    report = {
+        "sender_pid": os.getpid(), "target_pid": identity.pid, "target_hwnd": identity.hwnd,
+        "sender_integrity": integrity_level(windows, os.getpid()),
+        "target_integrity": integrity_level(windows, identity.pid),
+        "foreground": windows.foreground(), "focus": windows.keyboard_focus(identity),
+        "focus_matches_target": windows.keyboard_target(identity),
+        "input_bytes": c.sizeof(Input),
+    }
+    if key is not None:
+        get_layout = win_function(windows.user, "GetKeyboardLayout", w.HANDLE, w.DWORD)
+        map_key = win_function(windows.user, "MapVirtualKeyExW", w.UINT, w.UINT, w.UINT, w.HANDLE)
+        layout = get_layout(identity.thread)
+        report.update(input_method="virtual_key", virtual_key=key, configured_scan_code=0,
+                      layout_scan_code=map_key(key, 4, layout) if layout else None)
+    return report
+
+
 class WinInput:
     def __init__(self, windows):
         self.windows = windows
         user = windows.user
         u = win_function
         self.send = u(user, "SendInput", w.UINT, w.UINT, c.POINTER(Input), c.c_int)
-        self.key_down = u(user, "GetAsyncKeyState", w.SHORT, c.c_int)
         self.cursor = u(user, "GetPhysicalCursorPos", w.BOOL, c.POINTER(w.POINT))
         self.metrics = u(user, "GetSystemMetrics", c.c_int, c.c_int)
         self.last_input = u(user, "GetLastInputInfo", w.BOOL, c.POINTER(LastInput))
         self.last_pressed_at: int | None = None
+        self.tag = 0
+        self.calls = []
 
     def _last(self) -> int | None:
         state = LastInput(size=c.sizeof(LastInput))
@@ -56,7 +106,7 @@ class WinInput:
         return bool(self.cursor(c.byref(point)) and (point.x, point.y) == (x, y))
 
     def down(self, key) -> bool:
-        return bool(self.key_down(key) & 0x8000)
+        return self.windows.is_pressed(key)
 
     def owns(self, kind, key) -> bool:
         # 系统报告活动变化时，从保守假设出发放弃自动释放。
@@ -94,4 +144,14 @@ class WinInput:
         return self._insert(Input(1, InputData(key=KeyInput(key, 0, flags, 0, 0))))
 
     def _insert(self, event: Input) -> bool:
-        return self.send(1, c.byref(event), c.sizeof(event)) == 1
+        payload = event.data.key if event.kind else event.data.mouse
+        payload.tag = self.tag
+        c.set_last_error(0)
+        count = self.send(1, c.byref(event), c.sizeof(event))
+        self.calls.append({
+            "kind": "key" if event.kind else "mouse", "flags": payload.flags,
+            "count": count, "winerror": c.get_last_error() if count != 1 else None,
+            "virtual_key": payload.key if event.kind else None,
+            "scan_code": payload.scan if event.kind else None,
+        })
+        return count == 1

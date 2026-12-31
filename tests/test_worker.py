@@ -68,3 +68,12 @@ def test_responses_retains_last_message_when_windows_pipe_closes():
 
     test.connection = SimpleNamespace(poll=poll, recv=read)
     assert test.responses() == [("sent", "one")]
+
+
+@pytest.mark.parametrize("samples,rehearsal_pid", [(0, 5), (16, 5), (2, None), (2, 5)])
+def test_batch_denied_outside_rehearsal_scope(tmp_path, samples, rehearsal_pid):
+    identity = Identity(4, 5, 6, "dontstarve_steam.exe", 7)
+    pipe = FakePipe()
+    worker._run(pipe, identity, Approval("tap", 2, key=65), tmp_path, "test",
+                rehearsal_pid=rehearsal_pid, samples=samples)
+    assert pipe.messages == [("failed", "invalid_sample_scope")]

@@ -1,7 +1,10 @@
 from dataclasses import dataclass
+from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
+from dontstarve_ai import win_input, worker
 from dontstarve_ai.capture import Frame
 from dontstarve_ai.control import Approval, Guard, Request, normalize_desktop, preview_to_client
 from dontstarve_ai.windows import Binding, Geometry, Identity, Rect, WindowUnavailable
@@ -133,6 +136,91 @@ def test_click_moves_then_revalidates(control):
     assert backend.events == [("move", -40, 30)]
 
 
+def test_user_mouse_button_prevents_drag_before_move(control):
+    _, backend, guard, frame, _ = control
+    arm(guard, "click", point=(120, 90))
+    backend.physical = True
+    assert not guard.execute(Request("one", "click", frame, 1.3, x=120, y=90))
+    assert backend.events == [] and guard.state == "locked"
+
+
+@pytest.mark.parametrize("mouse", [False, True])
+def test_fault_cleanup_locks_between_press_and_release(control, mouse):
+    from dontstarve_ai.faults import _cleanup_trial
+
+    _, backend, guard, frame, _ = control
+    action = "click" if mouse else "tap"
+    key = None if mouse else 65
+    point = (120, 90) if mouse else None
+    arm(guard, action, key=key, point=point)
+    request = Request("test", action, frame, 1.3, key=key,
+                      x=120 if mouse else None, y=90 if mouse else None)
+    flags = [0xC001, 2, 4] if mouse else [0, 2]
+    backend.calls = [dict(flags=f, count=1) for f in flags]
+    _cleanup_trial(guard, request, SimpleNamespace(poll=lambda: False), lambda *a, **kw: None)
+    assert guard.state == "locked" and guard.lock_reason == "cleanup_probe"
+    assert guard.held is None and not guard.execute(request)
+    assert [event[0] for event in backend.events] == (["move"] if mouse else []) + ["down", "up"]
+
+
+@pytest.mark.parametrize("case", ["tap", "click", "unverified", "replay", "early", "stop",
+                                  "heartbeat", "changed", "focus", "held"])
+def test_bounded_rehearsal_worker(control, monkeypatch, tmp_path, case):
+    clock, backend, _, _, _ = control
+    identity = Identity(4, 5, 6, "python.exe", 7)
+    backend.identity_value = identity
+    backend.calls = []
+    backend.user = None
+    snapshot = Binding(backend, identity).inspect()
+    replies = []
+    hotkey = SimpleNamespace(ready=True, received=None, close=lambda: None)
+    hotkey.poll = lambda: hotkey.received is not None
+    monkeypatch.setattr(worker, "StopHotkey", lambda user: hotkey)
+    monkeypatch.setattr(worker, "WinWindows", lambda: backend)
+    monkeypatch.setattr(worker, "monotonic", clock)
+    monkeypatch.setattr(worker, "Guard", lambda *args: Guard(*args, clock=clock))
+    monkeypatch.setattr(win_input, "WinInput", lambda windows: backend)
+    monkeypatch.setattr(win_input, "preflight", lambda *args: dict(sender_integrity=1, target_integrity=1))
+    click = case == "click"
+    approval = Approval("click", 31, point=(120, 90)) if click else Approval("tap", 31, key=65)
+
+    def messages():
+        previous = None
+        # 故意多准备一个请求，安全进程必须在第 14 个完成后结束。
+        for index in range(15):
+            if index:
+                if case == "stop":
+                    hotkey.received = clock()
+                if case == "focus":
+                    backend.has_keyboard_focus = False
+                if case == "changed":
+                    backend.geometry = Geometry(Rect(0, 0, 200, 100), 96)
+                if case == "held":
+                    backend.physical = True
+                if case == "heartbeat":
+                    clock.time += 0.51
+                for _ in range(1 if case == "early" else 6):
+                    clock.time += 0.2
+                    yield clock(), Frame("beat", snapshot, clock(), clock(), b""), None, None
+            frame = Frame(str(index), snapshot, clock(), clock(), b"")
+            request_id = UUID(int=1 if case == "replay" else index + 1).hex
+            request = Request(request_id, approval.action, frame, clock() + 0.25,
+                              key=approval.key, x=120 if click else None, y=90 if click else None,
+                              created=clock())
+            yield clock(), frame, request, None if case == "unverified" else previous
+            previous = request.id
+
+    stream = messages()
+    pipe = SimpleNamespace(send=replies.append, poll=lambda timeout: True,
+                           recv=lambda: next(stream), close=lambda: None)
+    worker._run(pipe, identity, approval, tmp_path, "sim", rehearsal_pid=5, samples=14)
+    count = 14 if case in ("tap", "click") else 1
+    assert len([item for item in replies if item[0] == "sent"]) == count
+    assert [event[0] for event in backend.events] == (["move", "down", "up"] if click else ["down", "up"]) * count
+    if count == 1:
+        assert replies[-1][0] in ("stopped", "failed")
+
+
 @pytest.mark.parametrize("point, misroute", [((200, 0), False), ((10, 10), True)])
 def test_invalid_click_never_moves(control, point, misroute):
     _, backend, guard, frame, _ = control
@@ -222,6 +310,17 @@ def test_heartbeat_at_limit_locks(control):
     guard.tick()
     assert guard.state == "locked"
     assert backend.events == []
+
+
+def test_heartbeat_locks_early_enough_for_worker_polling(control):
+    clock, backend, guard, frame, _ = control
+    arm(guard, key=65)
+    clock.time += 0.48
+    guard.tick()
+    assert guard.lock_reason == "heartbeat_timeout"
+    guard.beat(clock(), frame)
+    assert not guard.execute(Request("late", "tap", frame, 1.6, key=65))
+    assert not backend.events
 
 
 def test_journal_error_denies_real_output(control):

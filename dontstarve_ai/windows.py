@@ -142,6 +142,7 @@ class WinWindows:
         self.visible = u(user, "IsWindowVisible", w.BOOL, w.HWND)
         self.iconic = u(user, "IsIconic", w.BOOL, w.HWND)
         self.foreground = u(user, "GetForegroundWindow", w.HWND)
+        self.key_state = u(user, "GetAsyncKeyState", w.SHORT, c.c_int)
         self.get_window = u(user, "GetWindow", w.HWND, w.HWND, w.UINT)
         self.text = u(user, "GetWindowTextW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
         self.window_pid = u(user, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
@@ -245,7 +246,9 @@ class WinWindows:
                     raise WindowUnavailable("window_occluded")
             above = self.get_window(above, 3)
         dpi = self.get_dpi(hwnd)
-        if not dpi or self.foreground() != hwnd:
+        if self.foreground() != hwnd:
+            raise WindowUnavailable("not_foreground")
+        if not dpi:
             raise WindowUnavailable("geometry_changed")
         return Geometry(rect, dpi)
 
@@ -265,8 +268,13 @@ class WinWindows:
         finally:
             self.dpi_context(context)
 
+    def is_pressed(self, key: int) -> bool:
+        return bool(self.key_state(key) & 0x8000)
+
     def keyboard_target(self, identity: Identity) -> bool:
+        focus = self.keyboard_focus(identity)
+        return bool(focus and (focus == identity.hwnd or self.root(focus, 2) == identity.hwnd))
+
+    def keyboard_focus(self, identity: Identity) -> int | None:
         gui = GuiThreadInfo(size=c.sizeof(GuiThreadInfo))
-        if not self.thread_info(identity.thread, c.byref(gui)) or not gui.focus:
-            return False
-        return gui.focus == identity.hwnd or self.root(gui.focus, 2) == identity.hwnd
+        return gui.focus if self.thread_info(identity.thread, c.byref(gui)) else None

@@ -10,6 +10,8 @@ from .windows import Binding, Rect, WindowUnavailable
 
 
 MAX_AGE = 0.5
+# 给安全进程的 10 毫秒轮询、窗口检查和系统调度预留余量。
+HEARTBEAT_TIMEOUT = MAX_AGE - 0.03
 
 
 def preview_to_client(x: int, y: int, image: Rect, width: int, height: int) -> tuple[int, int]:
@@ -55,6 +57,7 @@ class Held:
     key: int
     point: tuple[int, int] | None
     deadline: float
+    pressed_at: float
 
 
 class Guard:
@@ -74,6 +77,8 @@ class Guard:
         self.cleanup_reported = False
         self.report_error = False
         self.stop_requested = lambda: False
+        self.lock_reason = None
+        self.blocked_at = None
 
     def log(self, event, result, **fields):
         try:
@@ -87,7 +92,7 @@ class Guard:
 
     def beat(self, observed: float, frame: Frame | None) -> None:
         now = self.clock()
-        if 0 <= now - observed <= MAX_AGE:
+        if 0 <= now - observed < HEARTBEAT_TIMEOUT:
             self.heartbeat = observed
             self.frame = frame
 
@@ -116,6 +121,7 @@ class Guard:
         self.state = "observe"
         self.approval = None
         self.request_id = None
+        self.lock_reason = self.blocked_at = None
         return True
 
     def confirm_cleanup(self, *, confirmed: bool) -> bool:
@@ -125,7 +131,7 @@ class Guard:
         return self.log("input_release", "operator_confirmed", request_id=self.request_id)
 
     def _heartbeat_valid(self) -> bool:
-        return self.heartbeat is not None and 0 <= self.clock() - self.heartbeat < MAX_AGE
+        return self.heartbeat is not None and 0 <= self.clock() - self.heartbeat < HEARTBEAT_TIMEOUT
 
     def _current(self):
         frame = self.frame
@@ -173,6 +179,8 @@ class Guard:
                 point = rect.left + request.x, rect.top + request.y
                 if not rect.contains(*point):
                     raise WindowUnavailable("point_outside_client")
+                if any(self.backend.down(button) for button in (1, 2, 4, 5, 6)):
+                    raise WindowUnavailable("mouse_button_already_down")
                 self._before(request, point)
                 if not self.backend.move(*point):
                     raise WindowUnavailable("move_not_inserted")
@@ -211,7 +219,8 @@ class Guard:
         self._before(request, point)
         if not self.backend.press(kind, key):
             raise WindowUnavailable("down_not_inserted")
-        self.held = Held(kind, key, point, self.clock() + duration_ms / 1000)
+        pressed = self.clock()
+        self.held = Held(kind, key, point, pressed + duration_ms / 1000, pressed)
         self.cleanup_reported = False
         if not duration_ms:
             self._before(request, point)
@@ -241,29 +250,39 @@ class Guard:
         except (WindowUnavailable, OSError):
             return False
         self.held = None
-        self.log("input_release", "os_inserted", request_id=self.request_id)
+        self.log("input_release", "os_inserted", request_id=self.request_id,
+                 pressed_at=held.pressed_at, released_at=self.clock())
         return True
 
     def stop(self, reason: str, *, received: float | None = None) -> None:
         self.state = "locked"
         self.approval = None
         blocked = self.clock()
+        if self.lock_reason is None:
+            self.lock_reason = reason
+            self.blocked_at = blocked
         unresolved = not self.cleanup_reported and not self._release()
         if received is not None:
-            self.log("emergency_stop", "blocked", reason=reason,
+            self.log("emergency_stop", "blocked", reason=reason, received_at=received, blocked_at=blocked,
                      stop_latency_ms=(blocked - received) * 1000)
         else:
-            self.log("input_lock", "blocked", reason=reason, request_id=self.request_id)
+            self.log("input_lock", "blocked", reason=reason, request_id=self.request_id, blocked_at=blocked)
         if unresolved:
             self.cleanup_reported = True
             self.log("input_release", "unconfirmed", reason=reason,
                      request_id=self.request_id, held_kind=self.held.kind, held_code=self.held.key)
 
-    def tick(self) -> None:
+    def tick(self, *, hotkey=None) -> None:
         if self.state != "armed":
             return
-        if self.stop_requested() or not self._heartbeat_valid() or self.clock() >= self.approval.expires:
-            self.stop("stop_heartbeat_or_approval_timeout")
+        if self.stop_requested():
+            self.stop("emergency_stop", received=hotkey.received if hotkey else None)
+            return
+        if not self._heartbeat_valid():
+            self.stop("heartbeat_timeout")
+            return
+        if self.clock() >= self.approval.expires:
+            self.stop("approval_timeout")
             return
         try:
             self._current()

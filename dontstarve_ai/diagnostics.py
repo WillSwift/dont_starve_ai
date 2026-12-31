@@ -71,11 +71,21 @@ def input_latencies(rows: list[dict]) -> dict[str, list[float]]:
     }
     fields = {
         ("input_result", "os_inserted"): ("submit_latency_ms", "input_submit_p95_ms"),
-        ("target_input", "received"): ("receive_latency_ms", "input_received_p95_ms"),
         ("emergency_stop", "blocked"): ("stop_latency_ms", "stop_p95_ms"),
+    }
+    # 一次完整动作只计一个样本，按目标收到最后一步的时间计算。
+    passed = {
+        row["request_id"] for row in rows
+        if row.get("event") == "rehearsal" and row.get("result") == "passed"
+        and row.get("request_id") and row.get("target_phases") == ["down", "up"]
     }
     for row in rows:
         field = fields.get((row.get("event"), row.get("result")))
+        if (row.get("event") == "target_input" and row.get("result") == "received"
+                and row.get("layer") == "window" and row.get("tag_matches") is True
+                and row.get("phase") == "up" and row.get("request_id") in passed):
+            field = ("receive_latency_ms", "input_received_p95_ms")
+            passed.remove(row["request_id"])
         if field:
             value = row.get(field[0])
             if isinstance(value, (float, int)) and math.isfinite(value) and value >= 0:

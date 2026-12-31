@@ -51,6 +51,21 @@ def test_input_report_distinguishes_submission_and_receipt(tmp_path):
     assert report["metrics"]["stop_p95_ms"]["actual"] == 4
 
 
+def test_input_report_excludes_failed_and_ime_receipts(tmp_path):
+    journal = Journal(tmp_path, run_id="one", mode="input-test")
+    for request, result, phases in [("ime", "failed", ["ime_down", "up"]),
+                                    ("partial", "failed", ["up"]),
+                                    ("full", "passed", ["down", "up"])]:
+        for phase in phases:
+            journal("target_input", "received", request_id=request, layer="window", tag_matches=True,
+                    phase=phase, receive_latency_ms=20 if phase == "up" else 10)
+        journal("rehearsal", result, request_id=request, target_phases=phases)
+    write_input_report(journal)
+    report = json.loads((tmp_path / "input-report.json").read_text(encoding="utf-8"))
+    metric = report["metrics"]["input_received_p95_ms"]
+    assert metric["samples"] == 1 and metric["actual"] == 20
+
+
 def test_audio_overflow_silence_and_malformed_block():
     buffer = AudioBuffer(Endpoint(0, "mix", 10, 1), seconds=1, clock=lambda: 8.0)
     buffer.accept(bytes(12), 6)
