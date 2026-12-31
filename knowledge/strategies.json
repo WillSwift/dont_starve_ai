@@ -1,0 +1,55 @@
+[
+  {
+    "id": "prepare_first_night_light",
+    "edition": "DS_ROG",
+    "source_id": "huiji_campfire",
+    "location": "正文（照明与燃料）。策略为根据资料推导的项目草案",
+    "status": "待确认",
+    "evidence": [],
+    "prerequisites": [
+      "巨人国森林世界",
+      "地表时钟可辨认",
+      "营火可制作且有可放置位置"
+    ],
+    "steps": [
+      "进入黄昏后优先检查是否已有可用光源。",
+      "确认需要生火时放置营火，并用画面确认火焰已点亮。",
+      "围绕可见的照亮区域活动，当火焰明显变弱时检查能否补充燃料。"
+    ],
+    "abort_if": [
+      "发现敌对生物接近且当前位置无法安全停留",
+      "时钟、光源或放置结果无法确认"
+    ],
+    "depends_on": [
+      "surface_day_phases",
+      "building_placement",
+      "campfire"
+    ]
+  },
+  {
+    "id": "cook_berries_for_immediate_use",
+    "edition": "DS_ROG",
+    "source_id": "huiji_berries",
+    "location": "提示（烹饪与腐烂）。策略为根据资料推导的项目草案",
+    "status": "待确认",
+    "evidence": [],
+    "prerequisites": [
+      "角色可以食用浆果",
+      "背包有可食用浆果且有已点燃的营火"
+    ],
+    "steps": [
+      "有即时补给需求时只烤本次需要的数量。",
+      "通过画面确认烤浆果已经获得，再食用。"
+    ],
+    "abort_if": [
+      "光源熄灭",
+      "无法确认食物及烹饪结果"
+    ],
+    "depends_on": [
+      "berries",
+      "roasted_berries",
+      "campfire",
+      "roast_berries"
+    ]
+  }
+]

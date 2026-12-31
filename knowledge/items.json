@@ -1,0 +1,72 @@
+[
+  {
+    "id": "campfire",
+    "edition": "DS_ROG",
+    "source_id": "huiji_campfire",
+    "location": "正文（燃料与用途）",
+    "status": "待确认",
+    "evidence": [],
+    "name": "营火",
+    "properties": {
+      "category": "可放置建筑",
+      "uses": [
+        "照明",
+        "供暖",
+        "火源烹饪"
+      ],
+      "initial_fuel_duration": {
+        "value": 2.25,
+        "unit": "分钟"
+      },
+      "full_fuel_duration": {
+        "value": 4.5,
+        "unit": "分钟"
+      }
+    }
+  },
+  {
+    "id": "berries",
+    "edition": "DS_ROG",
+    "source_id": "huiji_berries",
+    "location": "浆果信息框及正文",
+    "status": "待确认",
+    "evidence": [],
+    "name": "浆果",
+    "properties": {
+      "category": "素食",
+      "obtained_from": "采摘浆果丛",
+      "base_hunger_restored": {
+        "value": 9.375,
+        "unit": "点"
+      },
+      "base_shelf_life": {
+        "value": 6,
+        "unit": "游戏日"
+      }
+    }
+  },
+  {
+    "id": "roasted_berries",
+    "edition": "DS_ROG",
+    "source_id": "huiji_berries",
+    "location": "烤浆果信息框及提示",
+    "status": "待确认",
+    "evidence": [],
+    "name": "烤浆果",
+    "properties": {
+      "category": "素食",
+      "base_hunger_restored": {
+        "value": 12.5,
+        "unit": "点"
+      },
+      "base_health_restored": {
+        "value": 1,
+        "unit": "点"
+      },
+      "relative_perish_rate": {
+        "value": 2,
+        "unit": "倍（相对未烹饪浆果）"
+      }
+    }
+  }
+]

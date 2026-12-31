@@ -1,0 +1,35 @@
+[
+  {
+    "id": "hound_raid",
+    "edition": "DS_ROG",
+    "source_id": "huiji_hound",
+    "location": "正文（猎犬）",
+    "status": "待确认",
+    "evidence": [],
+    "trigger": "森林世界发生猎犬袭击",
+    "behavior": "猎犬会成群追击玩家。",
+    "response": null
+  },
+  {
+    "id": "red_hound_death_fire",
+    "edition": "DS_ROG",
+    "source_id": "huiji_hound",
+    "location": "红色猎犬",
+    "status": "待确认",
+    "evidence": [],
+    "trigger": "红色猎犬死亡",
+    "behavior": "死亡位置附近出现火焰。",
+    "response": "出现火焰后暂缓靠近掉落位置。"
+  },
+  {
+    "id": "blue_hound_season",
+    "edition": "DS_ROG",
+    "source_id": "huiji_hound",
+    "location": "蓝色猎犬",
+    "status": "待确认",
+    "evidence": [],
+    "trigger": "冬季或春季生成猎犬",
+    "behavior": "部分猎犬可能被蓝色猎犬替代。",
+    "response": null
+  }
+]

@@ -1,0 +1,32 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# 本地配置与编辑器
+.idea/
+.vscode/
+*.iml
+.env
+.env.*
+!.env.example
+Thumbs.db
+Desktop.ini
+
+# 运行输出。保留可审查的测试样本和知识条目。
+*.log
+/logs/
+/runs/
+/captures/
+/screenshots/
+/knowledge/raw/

@@ -1,0 +1,21 @@
+[
+  {
+    "id": "roast_berries",
+    "edition": "DS_ROG",
+    "source_id": "huiji_berries",
+    "location": "正文（火源烹饪）",
+    "status": "待确认",
+    "evidence": [],
+    "ingredients": [
+      {
+        "item_id": "berries",
+        "quantity": 1
+      }
+    ],
+    "station": "campfire",
+    "output": {
+      "item_id": "roasted_berries",
+      "quantity": 1
+    }
+  }
+]

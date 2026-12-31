@@ -1,0 +1,92 @@
+[
+  {
+    "id": "rog_world_option",
+    "edition": "DS_ROG",
+    "source_id": "huiji_rog",
+    "location": "内容（创建世界）",
+    "status": "待确认",
+    "evidence": [],
+    "conditions": "安装巨人国 DLC 并新建生存模式世界",
+    "effect": "创建界面勾选 RofG 后，新世界启用巨人国内容。"
+  },
+  {
+    "id": "surface_clock",
+    "edition": "DS_ROG",
+    "source_id": "huiji_day_cycle",
+    "location": "正文开头（时钟）",
+    "status": "待确认",
+    "evidence": [],
+    "conditions": "森林世界，游戏时间正常推进",
+    "effect": "右上角时钟以 16 格显示一天，每格 30 秒。"
+  },
+  {
+    "id": "surface_day_phases",
+    "edition": "DS_ROG",
+    "source_id": "huiji_day_cycle",
+    "location": "正文（白天、黄昏、夜晚）",
+    "status": "待确认",
+    "evidence": [],
+    "conditions": "森林世界，时钟可见",
+    "effect": "一天依次经历白天、黄昏和夜晚，可以用时钟颜色区分。"
+  },
+  {
+    "id": "rog_season_cycle",
+    "edition": "DS_ROG",
+    "source_id": "huiji_seasons",
+    "location": "正文（森林与洞穴世界季节）",
+    "status": "待确认",
+    "evidence": [],
+    "conditions": "巨人国森林世界，默认季节配置",
+    "effect": "四季按秋、冬、春、夏循环，首季可能为秋季或春季。"
+  },
+  {
+    "id": "rog_spring_bee_hostility",
+    "edition": "DS_ROG",
+    "source_id": "huiji_rog",
+    "location": "内容（春季变化）",
+    "status": "待确认",
+    "evidence": [],
+    "conditions": "巨人国森林世界进入春季",
+    "effect": "普通蜜蜂在春季会表现出敌意。"
+  },
+  {
+    "id": "rog_spring_beefalo_mating",
+    "edition": "DS_ROG",
+    "source_id": "huiji_rog",
+    "location": "内容（春季变化）",
+    "status": "待确认",
+    "evidence": [],
+    "conditions": "巨人国森林世界进入春季",
+    "effect": "皮弗娄牛在春季保持发情状态。"
+  },
+  {
+    "id": "crafting_menu",
+    "edition": "DS_ROG",
+    "source_id": "huiji_crafting",
+    "location": "正文开头（制作栏）",
+    "status": "待确认",
+    "evidence": [],
+    "conditions": "游戏主界面可见",
+    "effect": "可在画面左侧的制作栏查看并制作物品或建筑。"
+  },
+  {
+    "id": "building_placement",
+    "edition": "DS_ROG",
+    "source_id": "huiji_crafting",
+    "location": "正文开头（制作后的产物）",
+    "status": "待确认",
+    "evidence": [],
+    "conditions": "通过制作栏制作通常需要放置的建筑",
+    "effect": "产物先进入待放置状态，需要完成放置才算建成。"
+  },
+  {
+    "id": "prototype_unlock",
+    "edition": "DS_ROG",
+    "source_id": "huiji_crafting",
+    "location": "配方的解锁／原型工具",
+    "status": "待确认",
+    "evidence": [],
+    "conditions": "配方属于可通过原型工具解锁的类型",
+    "effect": "靠近对应原型工具完成首次制作，之后可离开原型工具制作该配方。"
+  }
+]

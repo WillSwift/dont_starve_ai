@@ -1,0 +1,65 @@
+[
+  {
+    "id": "huiji_rog",
+    "title": "饥荒：巨人国",
+    "locator": "https://dontstarve.huijiwiki.com/wiki/饥荒：巨人国",
+    "received_on": "2026-12-31",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "巨人国 DLC 专页"
+  },
+  {
+    "id": "huiji_day_cycle",
+    "title": "昼夜循环/单机版",
+    "locator": "https://dontstarve.huijiwiki.com/wiki/昼夜循环/单机版",
+    "received_on": "2026-12-31",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "单机通用，取地表可见时钟"
+  },
+  {
+    "id": "huiji_seasons",
+    "title": "季节/单机版",
+    "locator": "https://dontstarve.huijiwiki.com/wiki/季节/单机版",
+    "received_on": "2026-12-31",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "取巨人国森林世界相关段落"
+  },
+  {
+    "id": "huiji_crafting",
+    "title": "制作/单机版",
+    "locator": "https://dontstarve.huijiwiki.com/wiki/制作/单机版",
+    "received_on": "2026-12-31",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "单机通用，取制作栏与原型工具机制"
+  },
+  {
+    "id": "huiji_campfire",
+    "title": "营火/单机版",
+    "locator": "https://dontstarve.huijiwiki.com/wiki/营火/单机版",
+    "received_on": "2026-12-31",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "单机通用，取营火效果"
+  },
+  {
+    "id": "huiji_berries",
+    "title": "浆果/单机版",
+    "locator": "https://dontstarve.huijiwiki.com/wiki/浆果/单机版",
+    "received_on": "2026-12-31",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "单机通用，取浆果、烤浆果及火源烹饪"
+  },
+  {
+    "id": "huiji_hound",
+    "title": "猎犬/单机版",
+    "locator": "https://dontstarve.huijiwiki.com/wiki/猎犬/单机版",
+    "received_on": "2026-12-31",
+    "edition": "DS_ROG",
+    "status": "待确认",
+    "scope": "单机版，取森林世界猎犬及巨人国四季中的变体"
+  }
+]
