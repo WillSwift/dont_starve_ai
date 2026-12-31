@@ -159,6 +159,74 @@ def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, in
     return Region(field, box, min_confidence, min_margin, tuple(templates)), cost
 
 
+# 大区域用双精度实数频谱。限制整个配置的常驻缓存，并限制单次搜索所需的临时数组。
+SPECTRUM_CACHE_BYTES = 48 * 1024 * 1024
+MAX_TRANSFORM_PIXELS = 512 * 1024
+
+
+def _spectrum(rgb: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    planes = np.ascontiguousarray(np.moveaxis(rgb, 2, 0))
+    return np.fft.rfft2(planes, s=shape, axes=(-2, -1))
+
+
+class _SharedSearch:
+    """同一区域只计算一次画面频谱和每个候选位置的 RGB 平方和。"""
+
+    @classmethod
+    def prepare(cls, region: Region, budget: int) -> _SharedSearch | None:
+        box = region.box
+        count = len(region.templates)
+        if count < 2 or box.width * box.height < 65536:
+            return None
+        height = cv2.getOptimalDFTSize(box.height)
+        width = cv2.getOptimalDFTSize(box.width)
+        size = count * 3 * height * (width // 2 + 1) * np.dtype(np.complex128).itemsize
+        if height * width > MAX_TRANSFORM_PIXELS or size > budget:
+            return None
+        return cls(region, (height, width))
+
+    def __init__(self, region: Region, shape: tuple[int, int]):
+        self.shape = shape
+        self.template_size = region.templates[0].rgb.shape[:2]
+        self.kernels = []
+        self.cache_bytes = 0
+        for template in region.templates:
+            spectrum = _spectrum(template.rgb, shape)
+            np.conjugate(spectrum, out=spectrum)
+            self.kernels.append((spectrum, cv2.norm(template.rgb, cv2.NORM_L2SQR)))
+            self.cache_bytes += spectrum.nbytes
+
+    def minima(self, crop: np.ndarray):
+        height, width = self.template_size
+        # 只有模板完整落在搜索区域内的位置有效。截掉循环相关右侧、底部的回绕部分。
+        valid = np.s_[:crop.shape[0] - height + 1, :crop.shape[1] - width + 1]
+        squares = np.zeros(crop.shape[:2], dtype=np.float64)
+        for plane in cv2.split(crop):
+            cv2.accumulateSquare(plane, squares)
+        energy = cv2.boxFilter(
+            squares, -1, (width, height), anchor=(0, 0), normalize=False, borderType=cv2.BORDER_CONSTANT,
+        )[valid]
+        image = _spectrum(crop, self.shape)
+        for kernel, template_energy in self.kernels:
+            # RGB 平方误差 = 画面平方和 + 模板平方和 - 2 × 互相关。
+            products = np.einsum("cyx,cyx->yx", image, kernel)
+            distance = np.fft.irfft2(products, s=self.shape, axes=(-2, -1))[valid]
+            distance *= -2
+            distance += energy
+            distance += template_energy
+            # 8 位整数像素的真实平方误差必为整数。消除变换尾差，保留行优先并列顺序。
+            np.rint(distance, out=distance)
+            minimum, _, location, _ = cv2.minMaxLoc(distance)
+            yield minimum, location
+
+
+def _direct_minima(crop: np.ndarray, templates: tuple[Template, ...]):
+    for template in templates:
+        error = cv2.matchTemplate(crop, template.rgb, cv2.TM_SQDIFF)
+        minimum, _, location, _ = cv2.minMaxLoc(error)
+        yield minimum, location
+
+
 class VisionProfile:
     def __init__(self, path: Path):
         settings = load_json(path)
@@ -183,6 +251,13 @@ class VisionProfile:
         if len(set(self.fields)) != len(self.fields):
             raise ValueError("视觉配置含有重复字段")
         templates = [item for region in self.regions for item in region.templates]
+        self._searches = {}
+        remaining = SPECTRUM_CACHE_BYTES
+        for region in self.regions:
+            search = _SharedSearch.prepare(region, remaining)
+            if search is not None:
+                self._searches[region.field] = search
+                remaining -= search.cache_bytes
         self.sessions = frozenset(item.session for item in templates)
         image_digests = [pixel_digest(item.rgb) for item in templates]
         self.template_digests = frozenset(image_digests)
@@ -193,17 +268,16 @@ class VisionProfile:
         if rgb.shape != (self.height, self.width, 3) or rgb.dtype != np.uint8:
             fields = tuple(Observation(field, None, "frame_size_mismatch") for field in self.fields)
         else:
-            fields = tuple(_match(rgb, region) for region in self.regions)
+            fields = tuple(_match(rgb, region, self._searches.get(region.field)) for region in self.regions)
         return VisualFrame(frame_id, observed_at, source, fields)
 
 
-def _match(rgb: np.ndarray, region: Region) -> Observation:
+def _match(rgb: np.ndarray, region: Region, search: _SharedSearch | None = None) -> Observation:
     box = region.box
     crop = rgb[box.top:box.bottom, box.left:box.right]
     candidates = {}
-    for template in region.templates:
-        error = cv2.matchTemplate(crop, template.rgb, cv2.TM_SQDIFF)
-        distance, _, (x, y), _ = cv2.minMaxLoc(error)
+    minima = search.minima(crop) if search else _direct_minima(crop, region.templates)
+    for template, (distance, (x, y)) in zip(region.templates, minima, strict=True):
         confidence = max(0.0, 1 - sqrt(max(distance, 0) / template.rgb.size) / 255)
         best = candidates.get(template.value)
         if best is None or confidence > best[0]:
