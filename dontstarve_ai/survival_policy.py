@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .json_io import read_json
 from .action_replay import Intent, Sample
-from .harvest import ACTION_SECONDS, PlannedAction, craft_item, pick_resource
+from .harvest import ACTION_SECONDS, PlannedAction, craft_item, pick_resource, project
 from .inventory import Inventory
 from .navigation import area_graph, visible_exits
 from .planning_knowledge import Catalog, Recipe
+from .visual_state import GameState
 
 
 @dataclass(frozen=True)
@@ -163,3 +164,107 @@ def choose_survival_action(
             return plan, reason
         return _explore(policy, sample, visits)
     return None, "prepared_waiting"
+
+
+class SurvivalPreview:
+    """只读单帧推演，不创建待执行动作或跨帧确认。"""
+
+    def __init__(self, catalog_path, policy_path, slots):
+        count = int(slots)
+        if not 1 <= count <= 20:
+            raise ValueError("可见库存格数量须为 1 至 20")
+        self.catalog = Catalog.load(Path(catalog_path))
+        self.policy = SurvivalPolicy.load(Path(policy_path), self.catalog)
+        self.slots = tuple(f"inventory.{index:02}" for index in range(1, count + 1))
+
+    def _torch_evidence(self, fields, inventory):
+        """只记录可见配方条件。完整生存判断仍由策略处理。"""
+        hand = fields.get("hud.hand")
+        recipe = fields.get("craft.craft_torch")
+        button = fields.get("ui.torch_build") == "visible"
+        evidence = {
+            "hand": hand, "hand_percent": fields.get("hud.torch_percent") if hand == "torch" else None,
+            "recipe": recipe, "button_visible": button, "materials": None,
+            "stored_torches": None, "status": "inventory_unknown",
+        }
+        if inventory is None:
+            return evidence
+        counts = inventory.counts
+        evidence["stored_torches"] = counts["torch"]
+        evidence["materials"] = {part.item_id: counts[part.item_id] for part in self.policy.light.ingredients}
+        if hand == "torch":
+            evidence["status"] = "equipped"
+        elif any(counts[part.item_id] < part.quantity for part in self.policy.light.ingredients):
+            evidence["status"] = "materials_missing"
+        elif recipe == "available" and button:
+            evidence["status"] = "available"
+        elif recipe == "blocked":
+            evidence["status"] = "blocked"
+        else:
+            evidence["status"] = "unconfirmed"
+        return evidence
+
+    def evaluate(self, state: GameState) -> dict:
+        result = {"mode": "synthetic", "action": None, "reason": state.status}
+        if state.status != "observed":
+            return result
+        fields = {name: item.value for name, item in state.fields.items()}
+        if any(name.startswith("inventory.") and name not in self.slots for name in fields):
+            result["reason"] = "slot_count_mismatch"
+            return result
+        sample = Sample(
+            state.frame_id, state.observed_at, fields,
+            {k: v.box for k, v in state.fields.items() if v.value is not None and v.box is not None},
+            {k: v.reason for k, v in state.fields.items()},
+        )
+        view = SurvivalView.read(sample)
+        if view.health == 0 or view.hunger == 0:
+            result["reason"] = "no_health" if view.health == 0 else "no_hunger"
+            return result
+        required = {
+            "hud.day": view.day, "hud.phase": view.phase in ("day", "dusk", "night"),
+            "hud.health": view.health, "hud.hunger": view.hunger,
+            "world.light": view.light, "hud.hand": view.hand,
+        }
+        missing = [field for field, valid in required.items() if not valid]
+        inventory = Inventory.read(sample, self.slots, self.catalog)
+        if self.policy.light.id == "craft_torch" and "ui.torch_build" in fields:
+            result["torch"] = self._torch_evidence(fields, inventory)
+        if inventory is None:
+            missing.extend(slot for slot in self.slots if Inventory.read(sample, (slot,), self.catalog) is None)
+        if missing:
+            result.update(reason="incomplete_evidence", missing=missing)
+            return result
+        projected = project(sample, inventory, self.catalog)
+        plan, reason = choose_survival_action(self.policy, self.catalog, inventory, projected, view, Counter())
+        result["reason"] = reason
+        button = state.fields.get("ui.torch_build")
+        craft_torch = plan and plan.kind == "craft" and plan.subject == "craft_torch"
+        if button and button.value == "visible" and not craft_torch:
+            result["reason"] = "torch_panel_unverified"
+            return result
+        if plan is not None:
+            target = plan.box
+            if craft_torch and button:
+                if button.value != "visible" or button.box is None:
+                    result.update(reason="build_button_unknown", missing=["ui.torch_build"])
+                    return result
+                target = button.box
+            result["action"] = {"kind": plan.kind, "subject": plan.subject,
+                                "target": asdict(target) if target else None}
+        elif reason in {"area_unknown", "no_visible_exit", "resource_not_visible"}:
+            counts = inventory.counts
+            if view.hunger < self.policy.eat_below and (
+                view.phase != "dusk" or view.hunger < self.policy.critical_below
+                or (view.hand == self.policy.light.output.item_id and view.light == "lit")
+            ):
+                wanted = {self.policy.food}
+            else:
+                wanted = {i.item_id for i in self.policy.light.ingredients if counts[i.item_id] < i.quantity}
+            result["missing_targets"] = [
+                f"resource.{item.id}" for item in self.catalog.resources.values()
+                if item.output.item_id in wanted and not projected.fields.get(f"target.{item.id}")
+            ]
+        elif reason == "craft_unknown":
+            result["missing"] = [f"craft.{self.policy.light.id}"]
+        return result

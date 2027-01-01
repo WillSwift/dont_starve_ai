@@ -32,6 +32,64 @@ def visual(index, day=1, phase="day", *, hunger=50, health=100, light="lit", han
             "monotonic": index / 4, "observed_at": index / 4, "fields": fields}
 
 
+def test_torch_preview_requires_materials_recipe_and_button_in_one_frame():
+    from dontstarve_ai.survival_policy import SurvivalPreview
+    from dontstarve_ai.visual_state import GameState, Observation
+    from dontstarve_ai.windows import Rect
+
+    planner = SurvivalPreview(SCENARIOS / "catalog.json", SCENARIOS / "policy.json", 4)
+    evidence = visual(1, hunger=132, slots=("cut_grass-2", "twigs-2", "empty", "empty"))
+    fields = {key: Observation(key, **row) for key, row in evidence["fields"].items()}
+
+    def evaluate():
+        return planner.evaluate(GameState("one", 1, "png", "observed", fields))["action"]
+
+    assert evaluate() is None
+    fields["craft.craft_torch"] = Observation("craft.craft_torch", "available", "matched", 1)
+    fields["ui.torch_build"] = Observation("ui.torch_build", None, "low_confidence")
+    assert evaluate() is None
+    fields["ui.torch_build"] = Observation("ui.torch_build", "visible", "matched", 1, Rect(3, 4, 9, 8))
+    assert evaluate() == {"kind": "craft", "subject": "craft_torch",
+                          "target": {"left": 3, "top": 4, "right": 9, "bottom": 8}}
+    fields["inventory.01"] = Observation("inventory.01", "cut_grass-1", "matched", 1)
+    fields["resource.grass"] = Observation("resource.grass", "present", "matched", 1, Rect(1, 1, 5, 5))
+    assert evaluate() is None
+
+
+def test_torch_diagnosis_with_spare_and_unknown_lighting():
+    from dontstarve_ai.survival_policy import SurvivalPreview
+    from dontstarve_ai.visual_state import GameState, Observation
+    from dontstarve_ai.windows import Rect
+
+    preview = SurvivalPreview(SCENARIOS / "catalog.json", SCENARIOS / "policy.json", 4)
+    values = {"inventory.01": "torch-1", "inventory.02": "cut_grass-1", "inventory.03": "twigs-2",
+              "inventory.04": "empty", "hud.hand": "empty", "hud.torch_percent": "95",
+              "craft.craft_torch": "blocked", "ui.torch_build": None}
+
+    def diagnose():
+        fields = {k: Observation(k, v, "matched", 1, Rect(1, 1, 7, 7)) for k, v in values.items()}
+        result = preview.evaluate(GameState("frame", 1, "png", "observed", fields))
+        assert result["action"] is None
+        return result["torch"]
+
+    short = diagnose()
+    assert short["status"] == "materials_missing" and short["hand_percent"] is None
+    assert short["materials"] == {"cut_grass": 1, "twigs": 2}
+    values["inventory.02"] = "cut_grass-2"
+    assert diagnose()["status"] == "blocked"
+    values["craft.craft_torch"] = "available"
+    assert diagnose()["status"] == "unconfirmed"
+    values["ui.torch_build"] = "visible"
+    assert diagnose()["status"] == "available"
+    values.update({"inventory.02": "empty", "inventory.03": "empty", "hud.hand": "torch",
+                   "craft.craft_torch": None, "ui.torch_build": None})
+    held = diagnose()
+    assert held["status"] == "equipped" and held["hand_percent"] == "95"
+    assert held["stored_torches"] == 1
+    values["inventory.01"] = None
+    assert diagnose()["status"] == "inventory_unknown"
+
+
 def replay(tmp_path, capsys, events, *, expected=2):
     trace = tmp_path / "trace.jsonl"
     trace.write_text("".join(json.dumps(row) + "\n" for row in events), encoding="utf-8")

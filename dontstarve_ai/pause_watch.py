@@ -81,12 +81,18 @@ def protect(session, controller, *, clock=monotonic, wait=sleep):
                     reason = "scene_changed"
                     break
         session.lock(reason)
+        if not session.locked:
+            return outcome("lock_failed")
+        if session.release_confirmed is not True:
+            return outcome("release_unconfirmed")
         state = observe()
         if state == "paused":
             wait(0.125)
             return outcome("already_paused" if observe() == "paused" else "ambiguous")
         if state != "running" or reason in ("scene_changed", "invalid_heartbeat"):
             return outcome("ambiguous")
+        if session.stopped() or not 0 <= clock() - last.started < MAX_AGE:
+            raise WindowUnavailable("pause_authorization_expired")
         attempts = 1
         if not session.request_pause(last):
             return outcome("request_failed")
@@ -125,14 +131,47 @@ def _decision_fixture(mode, signal, heartbeat):
         sleep(0.05)
 
 
+def _motion_replay(source, signal, heartbeat):
+    import cv2
+    from .movement_check import replay_motion
+
+    direction, samples, journal = source
+    frames = []
+    for elapsed, path in samples:
+        image = cv2.imread(str(path))
+        if image is None or image.shape != (720, 1280, 3):
+            raise ValueError("invalid_replay_frame")
+        frames.append((elapsed, cv2.cvtColor(image, cv2.COLOR_BGR2RGB)))
+    heartbeat.value = -1
+    limit = monotonic() + 8
+    while signal.value == 0 and monotonic() < limit:
+        sleep(0.01)
+    if signal.value != 1:
+        return
+
+    def progress():
+        if signal.value != 1:
+            raise WindowUnavailable("permission_revoked")
+        heartbeat.value = monotonic()
+
+    try:
+        reason = replay_motion(direction, frames, progress, journal)
+    except WindowUnavailable as error:
+        reason = str(error)
+    journal("replay", reason, direction=direction)
+    if reason != "motion_verified":
+        raise SystemExit(75)
+
+
 class DecisionFixture:
     """专用演练请求端。监护循环直接检查进程存活及共享心跳。"""
 
-    def __init__(self, mode):
+    def __init__(self, mode, *, replay=None):
         ctx = get_context("spawn")
         self.signal = ctx.RawValue("i", 0)
         self.beat = ctx.RawValue("d", 0)
-        self.process = ctx.Process(target=_decision_fixture, args=(mode, self.signal, self.beat))
+        target = _decision_fixture if replay is None else _motion_replay
+        self.process = ctx.Process(target=target, args=(mode if replay is None else replay, self.signal, self.beat))
         self.process.start()
 
     def start(self):
@@ -144,9 +183,21 @@ class DecisionFixture:
     def timestamp(self):
         return max(0.0, self.beat.value)
 
+    def revoke(self):
+        """等待离线请求端退出，超时保持拒绝，清理交给 close。"""
+        self.signal.value = 2
+        self.process.join(0.15)
+        return self.process.exitcode is not None
+
     def close(self):
         self.signal.value = 2
         self.process.join(2)
+        # 演练子进程只计算离线画面，不拥有任何系统按键。
+        if self.process.is_alive():
+            self.process.terminate()
+            self.process.join(2)
+            if self.process.is_alive():
+                raise RuntimeError("rehearsal_cleanup_failed")
 
 
 def reviewed_pause(rgb, reference):

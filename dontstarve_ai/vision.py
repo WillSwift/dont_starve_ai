@@ -6,6 +6,7 @@ import json
 import re
 import struct
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 from math import isfinite, sqrt
 from pathlib import Path
@@ -23,8 +24,12 @@ MAX_PIXELS = 3840 * 2160
 MAX_PNG_BYTES = 32 * 1024 * 1024
 MAX_SEARCH_PIXELS = 8_000_000
 MAX_REGIONS = 64
-FIXED_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity", "hud.hand", "nav.area"})
+FIXED_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity",
+                          "hud.hand", "hud.torch_percent", "ui.torch_build", "nav.area"})
 STATE_OPTIONS = {
+    "ui.torch_build": frozenset({"visible"}),
+    "depleted.grass": frozenset({"present"}),
+    "depleted.sapling": frozenset({"present"}),
     "world.light": frozenset({"lit", "dark"}),
     "hud.season": frozenset({"autumn", "winter", "spring", "summer"}),
     "risk.level": frozenset({"clear", "near"}),
@@ -52,6 +57,7 @@ class Region:
     min_confidence: float
     min_margin: float
     templates: tuple[Template, ...]
+    search: str = "rgb"
 
     @property
     def values(self) -> frozenset[str]:
@@ -100,6 +106,17 @@ def read_png(path: Path, *, max_width: int = 4096, max_height: int = 4096) -> np
     return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
+def read_client_png(path, width, height, origin=None):
+    """只按显式原点定位客户区，原始客户区 PNG 沿用尺寸失配诊断。"""
+    if origin is None:
+        return read_png(path)
+    x, y = origin
+    image = read_png(path)
+    if x < 0 or y < 0 or x + width > image.shape[1] or y + height > image.shape[0]:
+        raise ValueError("截图中的客户区越界")
+    return np.ascontiguousarray(image[y:y + height, x:x + width])
+
+
 def pixel_digest(rgb: np.ndarray) -> str:
     height, width = rgb.shape[:2]
     return rgb_digest(np.ascontiguousarray(rgb), width, height)
@@ -117,7 +134,7 @@ def _threshold(value, name: str) -> float:
     return float(value)
 
 
-def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, int]:
+def _region(row, bounds: Rect, directory: Path, budget: int, source_frame) -> tuple[Region, int]:
     if not isinstance(row, dict):
         raise ValueError("每个视觉区域需要一个 JSON 对象")
     field = row.get("field")
@@ -149,15 +166,27 @@ def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, in
             raise ValueError(f"画面资源使用 present 标签 · {field}")
         if field.startswith("craft.") and value not in {"available", "blocked"}:
             raise ValueError(f"制作状态使用 available 或 blocked 标签 · {field}")
+        if field == "hud.torch_percent" and not re.fullmatch(r"100|[1-9]?[0-9]", value):
+            raise ValueError("火炬耐久须为 0 至 100")
         if field.startswith("inventory_count.") and not re.fullmatch(r"[1-9][0-9]?", value):
             raise ValueError(f"库存数量标签须为 1 至 99 · {field}")
         if field in STATE_OPTIONS and value not in STATE_OPTIONS[field]:
             raise ValueError(f"无效状态标签 · {field}={value}")
         if not isinstance(session, str) or not session.strip() or len(session) > 120:
             raise ValueError(f"模板需要有效的采集会话标识 · {field}")
-        rgb = read_png(
-            local_png(directory, item.get("png")), max_width=box.width, max_height=box.height,
-        )
+        path = local_png(directory, item.get("png"))
+        origin = None
+        if "source_origin" in item:
+            if "source_roi" not in item:
+                raise ValueError("模板来源原点需要 source_roi")
+            origin = tuple(_numbers(item["source_origin"], 2, f"{field}.source_origin"))
+        if "source_roi" in item:
+            source = Rect(*_numbers(item["source_roi"], 4, f"{field}.source_roi"))
+            if not bounds.encloses(source) or source.width > box.width or source.height > box.height:
+                raise ValueError(f"模板来源区域越界或超过搜索区域 · {field}")
+            rgb = source_frame(path, origin)[source.top:source.bottom, source.left:source.right].copy()
+        else:
+            rgb = read_png(path, max_width=box.width, max_height=box.height)
         height, width = rgb.shape[:2]
         if not (2 <= width <= box.width and 2 <= height <= box.height):
             raise ValueError(f"模板须至少 2×2 像素并能放入区域 · {field}")
@@ -166,7 +195,12 @@ def _region(row, bounds: Rect, directory: Path, budget: int) -> tuple[Region, in
     sizes = {item.rgb.shape for item in templates}
     if len(sizes) != 1:
         raise ValueError(f"同一区域的模板须使用相同尺寸 · {field}")
-    return Region(field, box, min_confidence, min_margin, tuple(templates)), cost
+    search = row.get("search", "rgb")
+    if search not in ("rgb", "gray_candidate"):
+        raise ValueError(f"未知搜索方式 · {field}")
+    if search == "gray_candidate" and not field.startswith(("resource.", "depleted.")):
+        raise ValueError("灰度候选搜索仅用于地面资源和残株")
+    return Region(field, box, min_confidence, min_margin, tuple(templates), search), cost
 
 
 # 大区域用双精度实数频谱。限制整个配置的常驻缓存，并限制单次搜索所需的临时数组。
@@ -230,6 +264,28 @@ class _SharedSearch:
             yield minimum, location
 
 
+class _GraySearch:
+    """先检查灰度结构，再用原始 RGB 复核，防止暗色背景冒充细树枝。"""
+
+    def __init__(self, region: Region):
+        self.templates = [(item.rgb, cv2.cvtColor(item.rgb, cv2.COLOR_RGB2GRAY)) for item in region.templates]
+        if any(np.ptp(gray) == 0 for _, gray in self.templates):
+            raise ValueError("灰度候选搜索需要具有明暗变化的模板")
+        self.cache_bytes = sum(gray.nbytes for _, gray in self.templates)
+
+    def minima(self, crop: np.ndarray):
+        gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+        for original, template in self.templates:
+            correlation = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
+            _, peak, _, (x, y) = cv2.minMaxLoc(correlation)
+            if peak < 0.75:
+                yield None, (x, y)
+                continue
+            height, width = template.shape
+            candidate = crop[y:y + height, x:x + width]
+            yield cv2.norm(candidate, original, cv2.NORM_L2SQR), (x, y)
+
+
 def _direct_minima(crop: np.ndarray, templates: tuple[Template, ...]):
     for template in templates:
         error = cv2.matchTemplate(crop, template.rgb, cv2.TM_SQDIFF)
@@ -250,10 +306,20 @@ class VisionProfile:
         if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_REGIONS:
             raise ValueError(f"视觉配置需要 1 至 {MAX_REGIONS} 个识别区域")
         bounds = Rect(0, 0, self.width, self.height)
+        sources = set()
+
+        @lru_cache(maxsize=1)
+        def source_frame(file, origin):
+            image = read_client_png(file, self.width, self.height, origin)
+            if image.shape[:2] != (self.height, self.width):
+                raise ValueError("模板来源截图须与配置的客户区尺寸相同")
+            sources.add(pixel_digest(image))
+            return image
+
         regions = []
         budget = MAX_SEARCH_PIXELS
         for row in rows:
-            region, cost = _region(row, bounds, path.parent, budget)
+            region, cost = _region(row, bounds, path.parent, budget, source_frame)
             regions.append(region)
             budget -= cost
         self.regions = tuple(regions)
@@ -267,13 +333,18 @@ class VisionProfile:
         self._searches = {}
         remaining = SPECTRUM_CACHE_BYTES
         for region in self.regions:
-            search = _SharedSearch.prepare(region, remaining)
+            if region.search == "gray_candidate":
+                search = _GraySearch(region)
+                if search.cache_bytes > remaining:
+                    raise ValueError("灰度模板缓存超出预算")
+            else:
+                search = _SharedSearch.prepare(region, remaining)
             if search is not None:
                 self._searches[region.field] = search
                 remaining -= search.cache_bytes
         self.sessions = frozenset(item.session for item in templates)
         image_digests = [pixel_digest(item.rgb) for item in templates]
-        self.template_digests = frozenset(image_digests)
+        self.template_digests = frozenset(image_digests).union(sources)
         fingerprint = json.dumps([settings, image_digests], sort_keys=True, ensure_ascii=False)
         self.fingerprint = sha256(fingerprint.encode()).hexdigest()
 
@@ -291,6 +362,8 @@ def _match(rgb: np.ndarray, region: Region, search: _SharedSearch | None = None)
     candidates = {}
     minima = search.minima(crop) if search else _direct_minima(crop, region.templates)
     for template, (distance, (x, y)) in zip(region.templates, minima, strict=True):
+        if distance is None:
+            continue
         confidence = max(0.0, 1 - sqrt(max(distance, 0) / template.rgb.size) / 255)
         best = candidates.get(template.value)
         if best is None or confidence > best[0]:
@@ -298,6 +371,8 @@ def _match(rgb: np.ndarray, region: Region, search: _SharedSearch | None = None)
             left, top = box.left + x, box.top + y
             candidates[template.value] = (confidence, Rect(left, top, left + width, top + height))
 
+    if not candidates:
+        return Observation(region.field, None, "low_confidence")
     ranked = sorted(candidates, key=lambda name: candidates[name][0], reverse=True)
     value = ranked[0]
     confidence, location = candidates[value]

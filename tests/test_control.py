@@ -165,6 +165,16 @@ def test_fault_cleanup_locks_between_press_and_release(control, mouse):
     backend.calls = [dict(flags=f, count=1) for f in flags]
     _cleanup_trial(guard, request, SimpleNamespace(poll=lambda: False), lambda *a, **kw: None)
     assert guard.state == "locked" and guard.lock_reason == "cleanup_probe"
+    if not mouse:
+        from dontstarve_ai.worker import _release_receipt
+
+        assert _release_receipt(guard, 65) == ("test", 65)
+        assert _release_receipt(guard, 68) is None
+        guard.backend.down = lambda key: True
+        assert _release_receipt(guard, 65) is None
+        guard.backend.down = lambda key: False
+        guard.report_error = True
+        assert _release_receipt(guard, 65) is None
     assert guard.held is None and not guard.execute(request)
     assert [event[0] for event in backend.events] == (["move"] if mouse else []) + ["down", "up"]
 

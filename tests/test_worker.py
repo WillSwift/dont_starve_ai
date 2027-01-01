@@ -25,6 +25,24 @@ class FakePipe:
         self.closed = True
 
 
+@pytest.mark.parametrize("exitcode,receipt,expected", [
+    (0, ("move", 65), True), (0, ("old", 65), False), (0, ("move", 68), False),
+    (0, None, False), (None, ("move", 65), False), (73, ("move", 65), False),
+])
+def test_release_requires_matching_receipt_and_clean_exit(exitcode, receipt, expected):
+    from multiprocessing import Pipe
+
+    client = object.__new__(worker.InputTest)
+    client.connection = FakePipe()
+    client.worker = SimpleNamespace(join=lambda timeout: None, exitcode=exitcode)
+    client.release_reader, writer = Pipe(duplex=False)
+    with writer:
+        if receipt is not None:
+            writer.send(receipt)
+    assert client.close(pending=SimpleNamespace(id="move", key=65)) is expected
+    assert client.connection.closed and client.release_reader.closed
+
+
 @pytest.mark.parametrize("case", ["unavailable", "stop", "parent_closed"])
 def test_worker_closes_without_sending_an_event(case, monkeypatch, tmp_path):
     identity = Identity(4, 5, 6, "python.exe", 7)

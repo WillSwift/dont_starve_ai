@@ -8,6 +8,7 @@ from dontstarve_ai.pause_watch import protect, reviewed_pause
 
 
 class Fixture:
+    release_confirmed = True
     def __init__(self, case):
         self.case = case
         self.time = 1.0
@@ -72,6 +73,43 @@ def test_protection_ends_locked(case, expected, count):
         assert result.confirmations == 2
     if case == "deadline":
         assert fixture.time == pytest.approx(13.25, abs=0.02)
+
+
+@pytest.mark.parametrize("fault,expected", [
+    ("lock", "lock_failed"), ("stop", "blocked"), ("slow", "blocked"),
+    ("missing_receipt", "release_unconfirmed"),
+])
+def test_pause_requires_current_authorization(fault, expected):
+    class Interrupted(Fixture):
+        def lock(self, reason):
+            self.locked = fault != "lock"
+            self.release_confirmed = fault != "missing_receipt"
+
+        def classify(self, frame):
+            if self.locked and fault == "slow":
+                self.time += 1
+            return "running"
+
+        def stopped(self):
+            return fault == "stop" and self.locked and self.frames >= 2
+
+    session = Interrupted("exit")
+    result = protect(session, session, clock=lambda: session.time, wait=session.wait)
+    assert result.outcome == expected
+    assert session.requests == result.attempts == 0
+
+
+def test_independent_alarm_checks_exit_and_progress():
+    from types import SimpleNamespace
+    from dontstarve_ai.control import HEARTBEAT_TIMEOUT
+    from dontstarve_ai.pause_rehearsal import watcher_failure
+
+    process = SimpleNamespace(exitcode=None)
+    assert watcher_failure(process, 0, 10) is None
+    assert watcher_failure(process, 1, 1.01) is None
+    assert watcher_failure(process, 1, 1 + HEARTBEAT_TIMEOUT) == "watcher_stalled"
+    process.exitcode = 74
+    assert watcher_failure(process, 1, 10) == "watcher_exited"
 
 
 def test_menu_needs_title_and_buttons():

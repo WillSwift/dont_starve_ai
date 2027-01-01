@@ -72,6 +72,7 @@ class Guard:
         self.approval: Approval | None = None
         self.frame: Frame | None = None
         self.held: Held | None = None
+        self.last_release: tuple[str, str, int] | None = None
         self.heartbeat: float | None = None
         self.request_id: str | None = None
         self.used = False
@@ -162,6 +163,7 @@ class Guard:
         return snapshot
 
     def execute(self, request: Request, *, cleanup_probe: bool = False) -> bool:
+        self.last_release = None
         self.request_id = request.id
         try:
             snapshot = self._before(request)
@@ -260,6 +262,7 @@ class Guard:
         self.held = None
         self.log("input_release", "os_inserted", request_id=self.request_id,
                  pressed_at=held.pressed_at, released_at=self.clock())
+        self.last_release = (self.request_id, held.kind, held.key)
         return True
 
     def stop(self, reason: str, *, received: float | None = None) -> None:

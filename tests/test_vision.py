@@ -65,6 +65,71 @@ def profile_path(tmp_path):
     return path
 
 
+def test_full_screenshot_as_template_source(profile_path, tmp_path):
+    from dontstarve_ai.vision import pixel_digest
+
+    rgb = screen(0)
+    write_png(tmp_path / "source.png", rgb)
+    config = json.loads(profile_path.read_text(encoding="utf-8"))
+    template = config["regions"][1]["templates"][0]
+    template.update(png="source.png", source_roi=[40, 24, 46, 29])
+    write_json(profile_path, config)
+    profile = VisionProfile(profile_path)
+    assert pixel_digest(rgb) in profile.template_digests
+    assert np.array_equal(profile.regions[1].templates[0].rgb, pattern(3))
+    template["source_roi"] = [-1, 24, 5, 29]
+    write_json(profile_path, config)
+    with pytest.raises(ValueError, match="来源区域"):
+        VisionProfile(profile_path)
+
+
+def test_window_png_uses_client_coordinates_for_templates_and_inspection(profile_path, tmp_path, capsys):
+    from dontstarve_ai.vision import pixel_digest
+
+    rgb = screen(0)
+    write_png(tmp_path / "window.png", np.pad(rgb, ((31, 8), (2, 8), (0, 0))))
+    config = json.loads(profile_path.read_text(encoding="utf-8"))
+    resource = config["regions"][1]
+    resource["search"] = "gray_candidate"
+    resource["templates"][0].update(png="window.png", source_origin=[2, 31], source_roi=[40, 24, 46, 29])
+    write_json(profile_path, config)
+    assert pixel_digest(rgb) in VisionProfile(profile_path).template_digests
+    argv = ["vision-inspect", "--profile", str(profile_path), "--image", str(tmp_path / "window.png"),
+            "--client-origin", "2", "31"]
+    assert cli.main(argv) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["frame_size"] == [80, 48]
+    grass = result["state"]["fields"]["resource.grass"]
+    assert grass["value"] == "present"
+    assert grass["box"] == {"left": 40, "top": 24, "right": 46, "bottom": 29}
+    assert cli.main(argv[:-2] + ["-1", "31"]) == 1
+    assert cli.main(argv[:-2] + ["2", "40"]) == 1
+    resource["templates"][0]["source_origin"] = [2, 40]
+    write_json(profile_path, config)
+    with pytest.raises(ValueError, match="越界"):
+        VisionProfile(profile_path)
+
+
+def test_gray_candidate_checks_color_and_separates_stubble(profile_path, tmp_path):
+    rgb = screen(0)
+    config = json.loads(profile_path.read_text(encoding="utf-8"))
+    resource = config["regions"][1]
+    resource["search"] = "gray_candidate"
+    red = np.full((5, 6, 3), [255, 0, 0], dtype=np.uint8)
+    green = np.full_like(red, [0, 130, 0])
+    red[::2, ::2] = green[::2, ::2] = 0
+    write_png(tmp_path / "template-3.png", red)
+    write_png(tmp_path / "stubble.png", green)
+    rgb[24:29, 40:46] = green
+    config["regions"].append({**resource, "field": "depleted.grass",
+                              "templates": [{"value": "present", "session": "one", "png": "stubble.png"}]})
+    write_json(profile_path, config)
+    frame = VisionProfile(profile_path).inspect(rgb, frame_id="after", observed_at=0, source="png")
+    _, grass, stubble = frame.observations
+    assert grass.value is None and grass.reason == "low_confidence"
+    assert stubble.value == "present"
+
+
 def test_profile_matches_and_locates_only_configured_regions(profile_path):
     profile = VisionProfile(profile_path)
     rgb = screen(0)
@@ -359,6 +424,68 @@ def capture_frame(frame_id, started, revision=1):
     identity = Identity(16, 20, 1, "dontstarve_steam.exe", 30)
     snapshot = Snapshot(identity, Geometry(Rect(-10, 10, 70, 58), 96), revision)
     return Frame(frame_id, snapshot, started, started, screen(0).tobytes())
+
+
+def test_survival_preview_from_png_and_live_frames(profile_path, tmp_path, capsys):
+    scenarios = Path(__file__).resolve().parents[1] / "scenarios" / "v0.5"
+    args = [str(scenarios / "catalog.json"), str(scenarios / "policy.json"), "2"]
+    document = json.loads(profile_path.read_text(encoding="utf-8"))
+    rgb = screen(0)
+    image = tmp_path / "opening.png"
+    command = ["vision-inspect", "--profile", str(profile_path), "--image", str(image),
+               "--survival-preview", *args]
+
+    def inspect():
+        write_png(image, rgb)
+        assert cli.main(command, windows_factory=lambda: pytest.fail("只读 PNG 打开了窗口")) == 0
+        return json.loads(capsys.readouterr().out)["survival_preview"]
+
+    assert "hud.day" in inspect()["missing"]
+    fields = {"hud.day": "1", "hud.hunger": "100", "hud.health": "150", "hud.hand": "empty",
+              "world.light": "lit", "inventory.01": "empty", "inventory.02": "empty",
+              "craft.craft_torch": "available"}
+    for index, (field, value) in enumerate(fields.items()):
+        x = index * 8
+        name = f"hud-{index}.png"
+        rgb[42:47, x:x+6] = pattern(10 + index)
+        write_png(tmp_path / name, pattern(10 + index))
+        document["regions"].append({
+            "field": field, "roi": [x, 42, x + 6, 47], "min_confidence": 0.98, "min_margin": 0.03,
+            "templates": [{"value": value, "session": "calibration", "png": name}],
+        })
+    write_json(profile_path, document)
+    gather = inspect()["action"]
+    assert gather == {"kind": "gather", "subject": "grass",
+                      "target": {"left": 40, "top": 24, "right": 46, "bottom": 29}}
+    now = [2.0]
+    records = []
+    live = vision_runtime.LiveVision(profile_path, lambda *a, **data: records.append(data),
+                                     clock=lambda: now[0], survival_preview=args)
+    frame = capture_frame("a", 2.0)
+    live.sample(Frame("a", frame.snapshot, 2, 2, rgb.tobytes()), "live")
+    assert records[-1]["survival_preview"]["action"] == gather
+    now[0] += 0.6
+    assert "gather" not in live.preview_status()
+    assert records[-1]["survival_preview"]["action"] is None
+    now[0] = 2.7
+    live.sample(Frame("b", frame.snapshot, 2.7, 2.7, rgb.tobytes()), "live")
+    assert "gather" in live.preview_status()
+    live.sample(None, "not_foreground")
+    assert records[-1]["survival_preview"]["reason"] == "capture_unavailable"
+    assert records[-1]["survival_preview"]["action"] is None
+
+    def label(field, value):
+        row = next(row for row in document["regions"] if row["field"] == field)
+        row["templates"][0]["value"] = value
+        write_json(profile_path, document)
+
+    label("inventory.01", "cut_grass-2")
+    assert inspect()["missing_targets"] == ["resource.sapling"]
+    label("inventory.02", "twigs-2")
+    assert inspect()["action"]["subject"] == "craft_torch"
+    label("inventory.01", "torch-1")
+    label("hud.phase", "dusk")
+    assert inspect()["action"]["kind"] == "equip_light"
 
 
 def test_live_vision_skips_late_frames_before_geometry_or_journal_changes(profile_path):

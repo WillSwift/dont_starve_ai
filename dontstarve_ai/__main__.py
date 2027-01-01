@@ -38,7 +38,11 @@ def parse_args(argv=None):
     inspect = commands.add_parser("vision-inspect", help="诊断本地 PNG 并输出字段与坐标")
     inspect.add_argument("--profile", type=Path, required=True)
     inspect.add_argument("--image", type=Path, required=True)
+    inspect.add_argument("--client-origin", type=int, nargs=2, metavar=("X", "Y"), help="截图内客户区左上角")
     inspect.add_argument("--overlay", action="store_true", help="在运行目录保存调试标注 PNG")
+    for command in (observe, inspect):
+        command.add_argument("--survival-preview", nargs=3, metavar=("CATALOG", "POLICY", "SLOTS"),
+                             help="只读预览合成生存策略，指定目录文件、策略文件和完整可见格数")
     evaluate = commands.add_parser("vision-evaluate", help="使用独立标注集评估 HUD 和资源识别")
     evaluate.add_argument("--profile", type=Path, required=True)
     evaluate.add_argument("--manifest", type=Path, required=True)
@@ -109,6 +113,8 @@ def parse_args(argv=None):
     ):
         parser.error("观察时长范围为 1 至 3600 秒，启动等待范围为 0 至 60 秒。")
     if args.command == "observe":
+        if args.survival_preview and not args.vision_profile:
+            observe.error("生存建议需要 --vision-profile。")
         if args.sample_count is None:
             if args.sample_session is not None or args.sample_interval is not None:
                 observe.error("采集会话及间隔参数需要 --sample-count。")
@@ -194,7 +200,7 @@ def observe(args, windows, candidate) -> int:
     if args.vision_profile is not None:
         from .vision_runtime import LiveVision
 
-        visual = LiveVision(args.vision_profile, journal)
+        visual = LiveVision(args.vision_profile, journal, survival_preview=args.survival_preview)
     series = None
     if args.sample_count is not None:
         series = CaptureSeries(journal, args.sample_session, args.sample_count, args.sample_interval, clock=monotonic)
@@ -460,7 +466,8 @@ def main(argv=None, *, windows_factory=WinWindows) -> int:
         if args.command == "vision-inspect":
             from .vision_runtime import inspect_png
 
-            return inspect_png(args.profile, args.image, overlay=args.overlay)
+            return inspect_png(args.profile, args.image, overlay=args.overlay,
+                               survival_preview=args.survival_preview, client_origin=args.client_origin)
         if args.command in {"vision-prepare", "vision-label"}:
             from .vision_dataset import finalize, prepare
 

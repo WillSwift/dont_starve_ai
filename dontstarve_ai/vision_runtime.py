@@ -13,16 +13,19 @@ import numpy as np
 
 from .capture import Frame
 from .diagnostics import Journal, p95_ms
+from .survival_policy import SurvivalPreview
 from .visual_state import StateTracker
-from .vision import VisionProfile, pixel_digest, read_png, write_overlay
+from .vision import VisionProfile, pixel_digest, read_client_png, write_overlay
 
 
 SAMPLE_INTERVAL = 0.25
 
 
 class LiveVision:
-    def __init__(self, path: Path, journal: Journal, clock=monotonic):
+    def __init__(self, path: Path, journal: Journal, clock=monotonic, *, survival_preview=None):
         self.profile = VisionProfile(path)
+        self.planner = SurvivalPreview(*survival_preview) if survival_preview else None
+        self.suggestion = None
         self.tracker = StateTracker(self.profile.fields)
         self.journal = journal
         self.clock = clock
@@ -79,29 +82,44 @@ class LiveVision:
             self._invalidate(finished, "stale", force=True, capture_frame_id=frame.id, processing_ms=1000 * duration)
             return
         state = self.tracker.snapshot(finished)
-        self.journal(
-            "vision", state.status, processing_ms=1000 * duration, capture_frame_id=frame.id,
-            **_state_details(state),
-        )
+        self._publish(state, processing_ms=1000 * duration, capture_frame_id=frame.id)
+
+    def _publish(self, state, **details):
+        if self.planner:
+            self.suggestion = self.planner.evaluate(state)
+            details["survival_preview"] = self.suggestion
+        self.journal("vision", state.status, **_state_details(state), **details)
 
     def _invalidate(self, now: float, reason: str, *, force=False, **details) -> None:
         previous = self.tracker.snapshot(now)
         self.tracker.invalidate(now, reason)
         state = self.tracker.snapshot(now)
         if force or previous.status != state.status:
-            self.journal("vision", state.status, **_state_details(state), **details)
+            self._publish(state, **details)
 
     def _current_state(self, now: float):
         previous = self.tracker.frame
         state = self.tracker.snapshot(now)
         if previous is not None and state.status == "stale":
-            self.journal("vision", state.status, **_state_details(state))
+            self._publish(state)
         return state
 
     def preview_status(self) -> str:
         state = self._current_state(self.clock())
         matched = sum(item.value is not None for item in state.fields.values())
-        return f"视觉已识别 {matched}/{len(state.fields)}"
+        status = f"视觉已识别 {matched}/{len(state.fields)}"
+        if self.suggestion and state.status == "observed":
+            action = self.suggestion["action"]
+            if action:
+                label = f"{action['kind']} {action['subject']}"
+            elif self.suggestion.get("missing_targets"):
+                label = "缺少目标 " + "、".join(self.suggestion["missing_targets"])
+            elif self.suggestion.get("missing"):
+                label = "缺少 " + "、".join(self.suggestion["missing"][:3])
+            else:
+                label = self.suggestion["reason"]
+            status += f" · 模拟建议 {label}"
+        return status
 
     def summary(self) -> dict:
         return {
@@ -118,18 +136,21 @@ def _state_details(state):
     return data
 
 
-def inspect_png(profile_path: Path, image_path: Path, *, overlay: bool) -> int:
+def inspect_png(profile_path: Path, image_path: Path, *, overlay: bool, survival_preview=None, client_origin=None) -> int:
     profile = VisionProfile(profile_path)
-    rgb = read_png(image_path)
+    rgb = read_client_png(image_path, profile.width, profile.height, client_origin)
     frame = profile.inspect(rgb, frame_id=pixel_digest(rgb), observed_at=0, source="png")
     tracker = StateTracker(profile.fields)
     tracker.ingest(frame, now=0)
+    state = tracker.snapshot(0)
     result = {
         "profile_sha256": profile.fingerprint,
         "frame_size": [rgb.shape[1], rgb.shape[0]],
-        "state": asdict(tracker.snapshot(0)),
+        "state": asdict(state),
         "regions": list(profile.fields),
     }
+    if survival_preview:
+        result["survival_preview"] = SurvivalPreview(*survival_preview).evaluate(state)
     if overlay:
         directory = Path("runs") / uuid4().hex
         directory.mkdir(parents=True)

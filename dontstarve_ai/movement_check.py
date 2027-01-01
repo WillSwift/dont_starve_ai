@@ -58,6 +58,42 @@ def verify_motion(direction, movement, rest):
         raise WindowUnavailable("stop_not_confirmed")
 
 
+def stable_count(direction, movement, rest, previous, elapsed):
+    """只允许延长观察，要求连续两个稳定区间。"""
+    if not 0 <= elapsed <= 2.25:
+        raise WindowUnavailable("stop_not_confirmed")
+    try:
+        verify_motion(direction, movement, rest)
+    except WindowUnavailable as error:
+        if str(error) != "stop_not_confirmed" or elapsed >= 2.25:
+            raise
+        return 0
+    return previous + 1
+
+
+def replay_motion(direction, frames, progress, journal):
+    """用按释放后时间排序的离线画面复核一次移动，缺帧不算停稳。"""
+    if len(frames) < 3:
+        return "stop_not_confirmed"
+    start, still, *following = frames
+    if start[0] != 0 or not still[0] >= 0.65:
+        raise WindowUnavailable("invalid_replay_timing")
+    stable = 0
+    for elapsed, current in following:
+        if not elapsed >= still[0] + 0.45:
+            raise WindowUnavailable("invalid_replay_timing")
+        progress()
+        movement = shift(start[1], still[1])
+        rest = shift(still[1], current)
+        journal("motion", "offline", direction=direction, movement=movement, rest=rest,
+                elapsed=elapsed)
+        stable = stable_count(direction, movement, rest, stable, elapsed)
+        if stable == 2:
+            return "motion_verified"
+        still = elapsed, current
+    return "stop_not_confirmed"
+
+
 def run(identity, reference, *, confirmed=False):
     if not confirmed or not identity.is_game:
         raise ValueError("explicit_game_session_required")
@@ -138,23 +174,21 @@ def run(identity, reference, *, confirmed=False):
                             journal("motion", "measured", request_id=request.id, direction=direction,
                                     movement=movement, rest=rest, before=str(before), stopped=str(stopped),
                                     after=str(end), released=True)
-                            try:
-                                verify_motion(direction, movement, rest)
-                            except WindowUnavailable as error:
-                                if str(error) != "stop_not_confirmed" or frame.started >= sent_at + 2.25:
-                                    raise
-                                # 只延长观察。视角仍在滑动时禁止补发和继续下一步。
-                                stable_intervals = 0
-                            else:
-                                stable_intervals += 1
-                                if stable_intervals >= 2:
-                                    break
+                            stable_intervals = stable_count(direction, movement, rest, stable_intervals,
+                                                            frame.started - sent_at)
+                            if stable_intervals >= 2:
+                                break
                             still, reference_time, stopped = rgb, frame.started, end
                     sleep(0.05)
                 else:
                     raise WindowUnavailable("motion_timeout")
             finally:
-                worker.close()
+                released = worker.close(pending=request)
+                if request is not None:
+                    journal("release_receipt", "confirmed" if released else "unconfirmed",
+                            request_id=request.id, key=key, exitcode=worker.worker.exitcode)
+                    if not released:
+                        raise WindowUnavailable("release_unconfirmed")
             if worker.worker.exitcode != 0:
                 raise WindowUnavailable("worker_exit_failed")
             journal("movement", "verified", direction=direction, request_id=request.id)

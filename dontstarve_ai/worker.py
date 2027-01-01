@@ -96,8 +96,18 @@ def finish_held_action(pipe, guard, hotkey, snapshot):
     return guard.state == "armed" and guard.held is None and not guard.report_error
 
 
+def _release_receipt(guard, key):
+    """仅在权限撤销、系统接受释放且复查按键已抬起后给出回执。"""
+    if (guard is None or guard.state != "locked" or guard.held or guard.report_error
+            or guard.cleanup_reported or not guard.last_release):
+        return None
+    if guard.last_release != (guard.request_id, "key", key) or guard.backend.down(key):
+        return None
+    return guard.request_id, key
+
+
 def _run(pipe, identity: Identity, approval: Approval, directory, run_id, *,
-         rehearsal_pid=None, samples=1, game_hold=False) -> None:
+         rehearsal_pid=None, samples=1, game_hold=False, release_pipe=None) -> None:
     from .win_input import WinInput, preflight
 
     hotkey = None
@@ -235,19 +245,32 @@ def _run(pipe, identity: Identity, approval: Approval, directory, run_id, *,
         if hotkey is not None:
             hotkey.close()
         pipe.close()
+        if release_pipe is not None:
+            try:
+                receipt = _release_receipt(guard, approval.key)
+                if receipt is not None:
+                    release_pipe.send(receipt)
+            except OSError:
+                # 监护端已退出或系统状态不可读，不能据此恢复输入。
+                pass
+            finally:
+                release_pipe.close()
 
 
 class InputTest:
     def __init__(self, identity, approval, journal, *, rehearsal=False, samples=1, game_hold=False):
         context = get_context("spawn")
         self.connection, child = context.Pipe()
+        self.release_reader, writer = context.Pipe(duplex=False) if game_hold else (None, None)
         self.worker = context.Process(
             target=_run, args=(child, identity, approval, journal.directory, journal.run_id),
             kwargs={"rehearsal_pid": os.getpid() if rehearsal else None, "samples": samples,
-                    "game_hold": game_hold},
+                    "game_hold": game_hold, "release_pipe": writer},
         )
         self.worker.start()
         child.close()
+        if writer is not None:
+            writer.close()
 
     def update(self, frame, request: Request | None, *, verified=None):
         metadata = replace(frame, rgb=b"") if frame else None
@@ -270,7 +293,17 @@ class InputTest:
                 break
         return results
 
-    def close(self):
+    def close(self, *, pending=None):
         self.connection.close()
         # 关闭管道后由子进程处理已持有的按键，避免强制结束其清理路径。
         self.worker.join(2)
+        if self.release_reader is None:
+            return False
+        try:
+            if pending is None or self.worker.exitcode != 0 or not self.release_reader.poll():
+                return False
+            return self.release_reader.recv() == (pending.id, pending.key)
+        except (EOFError, OSError):
+            return False
+        finally:
+            self.release_reader.close()
