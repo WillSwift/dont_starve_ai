@@ -71,6 +71,12 @@ def parse_args(argv=None):
     base.add_argument("--policy", type=Path, required=True)
     base.add_argument("--trace", type=Path, required=True)
     base.add_argument("--slots", type=int, choices=range(1, 21), required=True)
+    expedition = commands.add_parser("expedition-replay", help="串联基地、危险撤离与十夜合成生存")
+    expedition.add_argument("--catalog", type=Path, required=True)
+    expedition.add_argument("--base-policy", type=Path, required=True)
+    expedition.add_argument("--survival-policy", type=Path, required=True)
+    expedition.add_argument("--trace", type=Path, required=True)
+    expedition.add_argument("--slots", type=int, choices=range(1, 21), required=True)
     test = commands.add_parser("input-test", help="仅供取得单独授权后的单次键鼠测试")
     test.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
     action = test.add_mutually_exclusive_group(required=True)
@@ -348,6 +354,10 @@ def input_test(args, windows, candidate) -> int:
 def main(argv=None, *, windows_factory=WinWindows) -> int:
     args = parse_args(argv)
     try:
+        if args.command == "expedition-replay":
+            from .expedition_replay import expedition_cli
+
+            return expedition_cli(args.catalog, args.base_policy, args.survival_policy, args.trace, slot_count=args.slots)
         if args.command == "base-replay":
             from .base_replay import base_cli
 

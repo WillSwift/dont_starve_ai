@@ -17,8 +17,8 @@ from .visual_state import MAX_FRAME_AGE
 
 PHASES = ("day", "dusk", "night")
 NIGHTS = 3
-RUN_SECONDS = 180
-MAX_ACTIONS = 48
+SECONDS_PER_NIGHT = 60
+ACTIONS_PER_NIGHT = 16
 MAX_FAILURES = 3
 DONE = {"completed", "stopped"}
 
@@ -54,7 +54,8 @@ class NightProgress:
 
 
 class SurvivalReplay:
-    def __init__(self, catalog: Catalog, policy: SurvivalPolicy, slot_count: int):
+    def __init__(self, catalog: Catalog, policy: SurvivalPolicy, slot_count: int, *, nights: int = NIGHTS):
+        self.nights = nights
         self.catalog = catalog
         self.policy = policy
         self.slots = tuple(f"inventory.{index:02}" for index in range(1, slot_count + 1))
@@ -72,7 +73,7 @@ class SurvivalReplay:
         self.confirmed: Counter[str] = Counter()
         self.events: list[dict] = []
 
-    def consume(self, event: Event) -> None:
+    def consume(self, event: Event, *, allow_plans: bool = True) -> None:
         if self.status in DONE:
             return
         if self.started_at is None:
@@ -83,7 +84,7 @@ class SurvivalReplay:
             return
         if self.latest_at is not None and event.at - self.latest_at > MAX_FRAME_AGE:
             self.inventory = None
-        if event.at - self.started_at >= RUN_SECONDS:
+        if event.at - self.started_at >= SECONDS_PER_NIGHT * self.nights:
             self._stop(event.at, "run_timeout")
             return
 
@@ -103,12 +104,15 @@ class SurvivalReplay:
             return
         if night:
             self._record(event.at, "night_confirmed", **night)
-        if len(self.clock.nights) == NIGHTS:
+        if len(self.clock.nights) == self.nights:
             self.pending = self.loop = None
-            self.status, self.reason = "completed", "three_nights_observed"
+            reason = "three_nights_observed" if self.nights == NIGHTS else "night_span_observed"
+            self.status, self.reason = "completed", reason
             self._record(event.at, "completed", frame_id=sample.frame_id)
             return
         self._visit(sample, event.at)
+        if not allow_plans:
+            return
         projected = self._project(sample, view)
 
         prior = self.pending
@@ -143,6 +147,14 @@ class SurvivalReplay:
         else:
             self._wait(event.at, reason)
 
+    def suspend(self, at: float, reason: str) -> None:
+        if self.status in DONE:
+            return
+        if self.pending is not None:
+            self._record(at, "preempted", action_id=self.actions, reason=reason)
+        self.pending = self.loop = None
+        self._wait(at, reason)
+
     def _visit(self, sample: Sample, now: float) -> None:
         area = sample.fields.get("nav.area")
         if area in self.policy.areas and area != self.area:
@@ -163,7 +175,7 @@ class SurvivalReplay:
         return Sample(sample.frame_id, sample.observed_at, fields, sample.boxes, sample.reasons)
 
     def _issue(self, at: float, sample: Sample, plan: PlannedAction) -> None:
-        if self.actions >= MAX_ACTIONS:
+        if self.actions >= ACTIONS_PER_NIGHT * self.nights:
             self._stop(at, "action_limit")
             return
         self.actions += 1

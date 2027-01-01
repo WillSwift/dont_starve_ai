@@ -90,7 +90,9 @@ def _travel(policy: BasePolicy, sample: Sample, goal: str, kind: str) -> Planned
 
 
 class BaseReplay:
-    def __init__(self, catalog: Catalog, policy: BasePolicy, slot_count: int):
+    def __init__(
+        self, catalog: Catalog, policy: BasePolicy, slot_count: int, *, return_to_confirmed_frame: str | None = None,
+    ):
         self.catalog = catalog
         self.policy = policy
         self.slots = tuple(f"inventory.{index:02}" for index in range(1, slot_count + 1))
@@ -101,10 +103,10 @@ class BaseReplay:
         self.inventory: Inventory | None = None
         self.pending: PlannedAction | None = None
         self.loop: ActionReplay | None = None
-        self.built_frame: str | None = None
+        self.built_frame = return_to_confirmed_frame
         self.visited_frame: str | None = None
         self.return_frame: str | None = None
-        self.retreating = False
+        self.retreating = self.returning_to_known_base = return_to_confirmed_frame is not None
         self.actions = self.failures = 0
         self.events: list[dict] = []
 
@@ -225,7 +227,8 @@ class BaseReplay:
             return
         self.return_frame = sample.frame_id
         if self.visited_frame is None:
-            self._finish(at, "retreated", "returned_before_destination", frame_id=sample.frame_id)
+            reason = "confirmed_base_reached" if self.returning_to_known_base else "returned_before_destination"
+            self._finish(at, "retreated", reason, frame_id=sample.frame_id)
         else:
             self._finish(at, "completed", "base_return_confirmed", frame_id=sample.frame_id)
 

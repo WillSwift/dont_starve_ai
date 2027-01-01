@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "mode": "synthetic",
+  "food_item": "berries",
+  "light_recipe": "craft_torch",
+  "eat_below": 45,
+  "critical_below": 15,
+  "areas": {
+    "home": {
+      "east": "grove"
+    },
+    "grove": {
+      "west": "home",
+      "north": "ridge"
+    },
+    "ridge": {
+      "south": "grove"
+    }
+  }
+}
