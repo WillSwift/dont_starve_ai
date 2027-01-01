@@ -6,6 +6,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .json_io import read_json
 from .action_replay import ActionReplay, Event, Intent, Sample, SampleOrder, trace_events
 from .harvest import ACTION_SECONDS, PlannedAction, pick_resource, project, target_field
 from .inventory import Inventory
@@ -29,7 +30,7 @@ class BasePolicy:
 
     @classmethod
     def load(cls, path: Path, catalog: Catalog) -> BasePolicy:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = read_json(path)
         if (
             not isinstance(data, dict) or type(data.get("version")) is not int
             or data["version"] != 1 or data.get("mode") != "synthetic"

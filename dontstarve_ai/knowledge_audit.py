@@ -7,6 +7,7 @@ from collections import Counter, deque
 from datetime import date
 from pathlib import Path
 
+from .json_io import read_json
 from .planning_knowledge import ID_PATTERN
 
 
@@ -29,21 +30,13 @@ def _date(value) -> bool:
         return False
 
 
-def _unique(pairs):
-    data = {}
-    for key, value in pairs:
-        if key in data:
-            raise ValueError(f"JSON 键重复 · {key}")
-        data[key] = value
-    return data
-
 
 def _records(directory: Path, errors: list[str]) -> dict[str, tuple[str, dict]]:
     entries = {}
     for name in GROUPS:
         path = directory / f"{name}.json"
         try:
-            rows = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique)
+            rows = read_json(path)
         except (OSError, ValueError) as error:
             errors.append(f"{path.name} · {error}")
             continue

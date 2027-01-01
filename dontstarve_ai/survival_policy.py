@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from .json_io import read_json
 from .action_replay import Intent, Sample
 from .harvest import ACTION_SECONDS, PlannedAction, craft_item, pick_resource
 from .inventory import Inventory
@@ -25,7 +25,7 @@ class SurvivalPolicy:
 
     @classmethod
     def load(cls, path: Path, catalog: Catalog) -> SurvivalPolicy:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = read_json(path)
         if (
             not isinstance(data, dict) or type(data.get("version")) is not int
             or data["version"] != 1 or data.get("mode") != "synthetic"

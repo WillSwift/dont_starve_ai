@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .json_io import read_json
 from .capture import rgb_digest
 from .visual_state import Observation, VisualFrame
 from .windows import Rect
@@ -57,17 +58,9 @@ class Region:
         return frozenset(template.value for template in self.templates)
 
 
-def _unique_keys(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError(f"JSON 含有重复键 · {key}")
-        result[key] = value
-    return result
-
 
 def load_json(path: Path) -> dict:
-    value = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys)
+    value = read_json(path)
     if not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] != 1:
         raise ValueError(f"需要 version 为 1 的 JSON 对象 · {path}")
     return value

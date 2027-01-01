@@ -693,3 +693,15 @@ def test_extend_rechecks_frozen_protocol_and_original_images(tmp_path, profile_p
     with pytest.raises(ValueError, match=expected):
         prepare(profile_path, [second], new, classes, kind, extend=old)
     assert (old / "draft.json").exists() and not new.exists()
+
+
+def test_prepare_refuses_ambiguous_capture_log_field(tmp_path, profile_path):
+    run = tmp_path / "run-a"
+    record_series(run, "holdout-1", [screen(0)])
+    log = run / "observe.jsonl"
+    original = log.read_text(encoding="utf-8")
+    log.write_text(original.replace('"sequence": 1', '"sequence": 2, "sequence": 1'), encoding="utf-8")
+    output = tmp_path / "holdout"
+    with pytest.raises(ValueError, match="JSON 对象键重复"):
+        prepare(profile_path, [run], output, TARGETS, "synthetic")
+    assert not output.exists()

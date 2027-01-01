@@ -154,3 +154,19 @@ def test_invalid_recorded_confidence_cannot_confirm(tmp_path, capsys, confidence
     effect["fields"]["inventory.01"]["confidence"] = confidence
     assert cli.main(paths(tmp_path, [visual(1, "initial", "empty"), effect])) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "awaiting_effect"
+
+
+@pytest.mark.parametrize("needle,replacement,expected", [
+    ('"value": "twigs"', '"value": "empty", "value": "twigs"', "JSON 对象键重复"),
+    ('"observed_at": 0.25', '"observed_at": NaN', "非标准数值"),
+    ('"observed_at": 0.25', '"observed_at": 1e9999', "有限值"),
+])
+def test_replay_rejects_ambiguous_or_nonfinite_json_observations(tmp_path, capsys, needle, replacement, expected):
+    args = paths(tmp_path, [visual(0, "first", "empty"), visual(0.25, "effect", "twigs")])
+    trace = Path(args[-1])
+    source = trace.read_text(encoding="utf-8")
+    assert needle in source
+    trace.write_text(source.replace(needle, replacement), encoding="utf-8")
+    assert cli.main(args) == 1
+    output = capsys.readouterr()
+    assert expected in output.err and "第 2 行" in output.err and not output.out

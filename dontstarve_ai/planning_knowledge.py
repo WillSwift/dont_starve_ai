@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+from .json_io import read_json
 
 
 ID_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -41,7 +42,7 @@ class Catalog:
 
     @classmethod
     def load(cls, path: Path) -> Catalog:
-        data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys)
+        data = read_json(path)
         if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
             raise ValueError("采集制作目录需要 version 为 1 的 JSON 对象")
         if data.get("mode") != "synthetic":
@@ -76,14 +77,6 @@ class Catalog:
             recipes[identifier] = Recipe(identifier, ingredients, output)
         return cls(items, resources, recipes)
 
-
-def _unique_keys(pairs):
-    data = {}
-    for key, value in pairs:
-        if key in data:
-            raise ValueError(f"模拟目录字段重复 · {key}")
-        data[key] = value
-    return data
 
 
 def _identifier(value, label: str) -> str:

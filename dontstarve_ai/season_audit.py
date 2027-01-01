@@ -7,6 +7,7 @@ from hashlib import file_digest
 from math import isfinite
 from pathlib import Path
 
+from .json_io import read_json
 from .action_replay import Event, Sample, SampleOrder, trace_events
 from .planning_knowledge import ID_PATTERN
 
@@ -114,7 +115,7 @@ class SeasonRun:
 
 
 def audit(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    data = read_json(path)
     if (
         not isinstance(data, dict) or type(data.get("version")) is not int
         or data["version"] != 1 or data.get("mode") != "synthetic"

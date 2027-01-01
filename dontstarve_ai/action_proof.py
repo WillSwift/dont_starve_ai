@@ -7,6 +7,7 @@ from math import isfinite
 from pathlib import Path
 from shutil import rmtree
 
+from .json_io import read_json
 from .action_replay import ActionReplay, Event, Intent, Sample
 
 
@@ -90,7 +91,7 @@ def extract(report, action_id: int, section: str | None) -> tuple[dict, list[dic
 
 
 def proof_cli(report_path: Path, output: Path, *, action_id: int, section: str | None) -> int:
-    report = json.loads(report_path.read_text(encoding="utf-8-sig"))
+    report = read_json(report_path)
     document, trace = extract(report, action_id, section)
     output.mkdir(parents=True, exist_ok=False)
     try:

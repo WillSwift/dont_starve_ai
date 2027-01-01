@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from math import isfinite
 from pathlib import Path
 
+from .json_io import decode_json, read_json
 from .visual_state import MAX_FRAME_AGE, valid_confidence
 from .windows import Rect
 
@@ -39,7 +40,7 @@ class Intent:
 
     @classmethod
     def load(cls, path: Path) -> Intent:
-        return cls.from_document(json.loads(path.read_text(encoding="utf-8-sig")))
+        return cls.from_document(read_json(path))
 
     @classmethod
     def from_document(cls, data: dict) -> Intent:
@@ -84,7 +85,7 @@ def trace_events(path: Path):
             if not line.strip():
                 continue
             try:
-                data = json.loads(line)
+                data = decode_json(line)
                 if not isinstance(data, dict):
                     raise ValueError("每行需要一个 JSON 对象")
                 event = data.get("event")

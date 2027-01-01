@@ -10,6 +10,7 @@ from itertools import chain
 from pathlib import Path
 from shutil import copyfile, rmtree
 
+from .json_io import decode_json
 from .capture_series import valid_session
 from .vision import VisionProfile, load_json, local_png
 from .vision_eval import MIN_EXAMPLES, evaluation_classes, evaluation_image
@@ -25,7 +26,7 @@ def capture_records(directory: Path):
         for line_number, line in enumerate(source, 1):
             try:
                 png = None
-                row = json.loads(line)
+                row = decode_json(line)
                 if not isinstance(row, dict) or row.get("mode") != "observe":
                     raise ValueError("需要观察模式的采集日志")
                 if row.get("event") == "run" and row.get("result") == "started":
