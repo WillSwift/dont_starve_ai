@@ -39,7 +39,10 @@ class Intent:
 
     @classmethod
     def load(cls, path: Path) -> Intent:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return cls.from_document(json.loads(path.read_text(encoding="utf-8-sig")))
+
+    @classmethod
+    def from_document(cls, data: dict) -> Intent:
         if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
             raise ValueError("意图需要 version 为 1 的 JSON 对象")
         name = data.get("intent")
@@ -219,7 +222,10 @@ class ActionReplay:
         if self.status == "awaiting_effect":
             if newer and event.at <= attempt.deadline and _matches(sample.fields, self.intent.expected):
                 self.status = "confirmed"
-                self._record("confirmed", event.at, frame_id=sample.frame_id, observed_at=sample.observed_at)
+                self._record(
+                    "confirmed", event.at, frame_id=sample.frame_id, observed_at=sample.observed_at,
+                    observed_effect={field: sample.fields[field] for field in self.intent.expected},
+                )
                 return
             if event.at < attempt.deadline:
                 return

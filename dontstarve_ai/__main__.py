@@ -85,6 +85,11 @@ def parse_args(argv=None):
     trace.add_argument("--output", type=Path, required=True, help="新建 JSONL 轨迹文件")
     season = commands.add_parser("season-audit", help="离线核对两个或更多合成世界的连续四季证据")
     season.add_argument("--manifest", type=Path, required=True)
+    proof = commands.add_parser("action-proof", help="导出一个已确认离线动作的证据供独立回放")
+    proof.add_argument("--report", type=Path, required=True)
+    proof.add_argument("--action-id", type=int, required=True)
+    proof.add_argument("--section", help="组合任务可选 base、survival 或 retreat.1 等")
+    proof.add_argument("--output", type=Path, required=True, help="新的本地证明目录")
     test = commands.add_parser("input-test", help="仅供取得单独授权后的单次键鼠测试")
     test.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
     action = test.add_mutually_exclusive_group(required=True)
@@ -362,6 +367,10 @@ def input_test(args, windows, candidate) -> int:
 def main(argv=None, *, windows_factory=WinWindows) -> int:
     args = parse_args(argv)
     try:
+        if args.command == "action-proof":
+            from .action_proof import proof_cli
+
+            return proof_cli(args.report, args.output, action_id=args.action_id, section=args.section)
         if args.command == "season-audit":
             from .season_audit import audit_cli
 
