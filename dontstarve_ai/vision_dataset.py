@@ -12,14 +12,16 @@ from .vision import VisionProfile, load_json, local_png
 from .vision_eval import MIN_EXAMPLES, evaluation_classes, evaluation_image
 
 
-def _capture_rows(directory: Path):
+def capture_records(directory: Path):
     journal = directory / "observe.jsonl"
     run = None
     session = None
     saved = 0
+    limit = 0
     with journal.open(encoding="utf-8-sig") as source:
         for line_number, line in enumerate(source, 1):
             try:
+                png = None
                 row = json.loads(line)
                 if not isinstance(row, dict) or row.get("mode") != "observe":
                     raise ValueError("需要观察模式的采集日志")
@@ -29,14 +31,20 @@ def _capture_rows(directory: Path):
                     run = row
                 if run is None or run["run_id"] != row.get("run_id"):
                     raise ValueError("采集日志混有不同运行标识")
-                if row.get("event") != "dataset":
-                    continue
-                if row.get("result") == "configured":
-                    if session is not None or not valid_session(row.get("session")):
-                        raise ValueError("采集日志的会话无效")
+                is_dataset = row.get("event") == "dataset"
+                if is_dataset and row.get("result") == "configured":
+                    limit = row.get("limit")
+                    if (
+                        session is not None or not valid_session(row.get("session"))
+                        or type(limit) is not int or not 1 <= limit <= 300
+                    ):
+                        raise ValueError("采集日志的会话或截图上限无效")
                     session = row["session"]
-                elif row.get("result") == "saved":
-                    if session is None or row.get("session") != session or row.get("sequence") != saved + 1:
+                elif is_dataset and row.get("result") == "saved":
+                    if (
+                        session is None or row.get("session") != session
+                        or row.get("sequence") != saved + 1 or saved >= limit
+                    ):
                         raise ValueError("采集日志的会话或截图序号不一致")
                     png = local_png(directory, row.get("png"))
                     if png.parent != (directory / "samples").absolute():
@@ -44,7 +52,7 @@ def _capture_rows(directory: Path):
                     if not isinstance(row.get("pixel_sha256"), str) or len(row["pixel_sha256"]) != 64:
                         raise ValueError("采集日志缺少截图像素摘要")
                     saved += 1
-                    yield png, row, run.get("game_version")
+                yield png, row, run
             except ValueError as error:
                 raise ValueError(f"{journal} 第 {line_number} 行 · {error}") from error
     if not saved:
@@ -96,7 +104,9 @@ def prepare(profile_path: Path, captures: list[Path], output: Path, categories: 
         image_dir = output / "images"
         image_dir.mkdir()
         for directory in captures:
-            for source, row, game_version in _capture_rows(directory.resolve()):
+            for source, row, run in capture_records(directory.resolve()):
+                if source is None:
+                    continue
                 session = row["session"]
                 if session in profile.sessions:
                     raise ValueError(f"评估与模板共享采集会话 · {session}")
@@ -114,7 +124,7 @@ def prepare(profile_path: Path, captures: list[Path], output: Path, categories: 
                     "png": name, "session": session, "pixel_sha256": digest, "labels": {},
                     "capture": {
                         "run_id": row["run_id"], "frame_id": row.get("frame_id"), "saved_utc": row.get("utc"),
-                        "game_version": game_version, "frame_started": row.get("frame_started"),
+                        "game_version": run.get("game_version"), "frame_started": row.get("frame_started"),
                         "frame_published": row.get("frame_published"), "geometry": row.get("geometry"),
                     },
                 })

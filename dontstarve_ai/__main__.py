@@ -79,6 +79,10 @@ def parse_args(argv=None):
     expedition.add_argument("--slots", type=int, choices=range(1, 21), required=True)
     knowledge = commands.add_parser("knowledge-check", help="只读核对游戏知识的来源、版本和依赖")
     knowledge.add_argument("--directory", type=Path, default=Path("knowledge"))
+    trace = commands.add_parser("vision-trace", help="从有索引的本地 PNG 重新生成视觉回放轨迹")
+    trace.add_argument("--profile", type=Path, required=True)
+    trace.add_argument("--capture", type=Path, required=True, help="批量采集的单个运行目录")
+    trace.add_argument("--output", type=Path, required=True, help="新建 JSONL 轨迹文件")
     test = commands.add_parser("input-test", help="仅供取得单独授权后的单次键鼠测试")
     test.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
     action = test.add_mutually_exclusive_group(required=True)
@@ -356,6 +360,10 @@ def input_test(args, windows, candidate) -> int:
 def main(argv=None, *, windows_factory=WinWindows) -> int:
     args = parse_args(argv)
     try:
+        if args.command == "vision-trace":
+            from .vision_trace import trace_cli
+
+            return trace_cli(args.profile, args.capture, args.output)
         if args.command == "knowledge-check":
             from .knowledge_audit import audit_cli
 

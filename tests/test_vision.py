@@ -550,3 +550,95 @@ def test_label_checks_sheet_profile_and_captured_pixels(tmp_path, profile_path, 
     with pytest.raises(ValueError, match=expected):
         finalize(profile_path, dataset, "holdout.json")
     assert not (dataset / "holdout.json").exists()
+
+
+def _timed_capture(run, images):
+    record_series(run, "review-1", images)
+    path = run / "observe.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for index, row in enumerate(rows):
+        row["monotonic"] = row.get("frame_published", index * 0.01) + 0.02
+    return path, rows
+
+
+def _write_capture_log(path, rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+@pytest.mark.parametrize("lose_capture", [False, True])
+def test_recorded_png_trace_runs_through_existing_action_replay(tmp_path, capsys, profile_path, lose_capture):
+    run = tmp_path / "run-a"
+    path, rows = _timed_capture(run, [screen(0), screen(1, "dusk")])
+    if lose_capture:
+        rows.insert(3, {**rows[0], "event": "capture", "result": "window_occluded", "monotonic": 1.5})
+    _write_capture_log(path, rows)
+    output = tmp_path / "proof.jsonl"
+
+    def forbidden():
+        pytest.fail("重新识别已保存图像时尝试访问 Windows API")
+
+    assert cli.main(["vision-trace", "--profile", str(profile_path), "--capture", str(run),
+                     "--output", str(output)], windows_factory=forbidden) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["observed"] == 2 and summary["unavailable"] == int(lose_capture)
+    trace = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    observed = [row for row in trace if row["result"] == "observed"]
+    assert [row["observed_at"] for row in observed] == [1, 2]
+    assert [row["frame_id"] for row in observed] == ["frame-0", "frame-1"]
+    assert all(row["capture_session"] == "review-1" and row["source"] == "recorded_png" for row in observed)
+
+    intent = tmp_path / "intent.json"
+    write_json(intent, {
+        "version": 1, "intent": "review_phase_change",
+        "preconditions": {"hud.phase": "day"}, "expected": {"hud.phase": "dusk"},
+        "timeout_seconds": 2, "max_retries": 0,
+    })
+    result = cli.main(["action-replay", "--intent", str(intent), "--trace", str(output)],
+                      windows_factory=forbidden)
+    expected = ("stopped", 2) if lose_capture else ("confirmed", 0)
+    assert (json.loads(capsys.readouterr().out)["status"], result) == expected
+
+
+@pytest.mark.parametrize("defect,reason", [
+    ("changed_geometry", "capture_geometry_changed"),
+    ("expired", "stale"),
+    ("profile_mismatch", "frame_size_mismatch"),
+])
+def test_recorded_trace_reports_unavailable_frames(tmp_path, capsys, profile_path, defect, reason):
+    run = tmp_path / "run-a"
+    path, rows = _timed_capture(run, [screen(0), screen(1)])
+    if defect == "changed_geometry":
+        rows[-1]["geometry_revision"] += 1
+    elif defect == "expired":
+        rows[-1]["monotonic"] = rows[-1]["frame_started"] + 0.6
+    else:
+        settings = json.loads(profile_path.read_text(encoding="utf-8"))
+        settings["frame_size"][0] += 1
+        write_json(profile_path, settings)
+    _write_capture_log(path, rows)
+    output = tmp_path / "proof.jsonl"
+    assert cli.main(["vision-trace", "--profile", str(profile_path), "--capture", str(run),
+                     "--output", str(output)]) == 0
+    results = [json.loads(line)["result"] for line in output.read_text(encoding="utf-8").splitlines()]
+    assert results[-1] == reason
+    assert json.loads(capsys.readouterr().out)["unavailable"] >= 1
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_trace_output_is_preserved_on_error(tmp_path, capsys, profile_path, existing):
+    run = tmp_path / "run-a"
+    path, rows = _timed_capture(run, [screen(0)])
+    _write_capture_log(path, rows)
+    output = tmp_path / "proof.jsonl"
+    if existing:
+        output.write_text("preserve evidence\n", encoding="utf-8")
+    else:
+        image, = (run / "samples").glob("*.png")
+        write_png(image, screen(24))
+    assert cli.main(["vision-trace", "--profile", str(profile_path), "--capture", str(run),
+                     "--output", str(output)]) == 1
+    if existing:
+        assert output.read_text(encoding="utf-8") == "preserve evidence\n"
+    else:
+        assert "像素摘要" in capsys.readouterr().err
+        assert not output.exists()
