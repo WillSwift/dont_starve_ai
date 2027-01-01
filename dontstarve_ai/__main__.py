@@ -83,6 +83,8 @@ def parse_args(argv=None):
     trace.add_argument("--profile", type=Path, required=True)
     trace.add_argument("--capture", type=Path, required=True, help="批量采集的单个运行目录")
     trace.add_argument("--output", type=Path, required=True, help="新建 JSONL 轨迹文件")
+    season = commands.add_parser("season-audit", help="离线核对两个或更多合成世界的连续四季证据")
+    season.add_argument("--manifest", type=Path, required=True)
     test = commands.add_parser("input-test", help="仅供取得单独授权后的单次键鼠测试")
     test.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
     action = test.add_mutually_exclusive_group(required=True)
@@ -360,6 +362,10 @@ def input_test(args, windows, candidate) -> int:
 def main(argv=None, *, windows_factory=WinWindows) -> int:
     args = parse_args(argv)
     try:
+        if args.command == "season-audit":
+            from .season_audit import audit_cli
+
+            return audit_cli(args.manifest)
         if args.command == "vision-trace":
             from .vision_trace import trace_cli
 

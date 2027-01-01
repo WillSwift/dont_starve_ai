@@ -70,6 +70,7 @@ class Event:
     at: float
     sample: Sample | None = None
     lost: str | None = None
+    run_id: str | None = None
 
 
 def trace_events(path: Path):
@@ -103,13 +104,13 @@ def trace_events(path: Path):
                     run_id = row_run
                 if safety_stop:
                     reason = data.get("reason")
-                    yield Event(at, lost=reason if isinstance(reason, str) and reason else "safety_stop")
+                    yield Event(at, lost=reason if isinstance(reason, str) and reason else "safety_stop", run_id=row_run)
                 elif event != "vision":
-                    yield Event(at)
+                    yield Event(at, run_id=row_run)
                 elif status == "observed":
-                    yield Event(at, sample=_sample(data))
+                    yield Event(at, sample=_sample(data), run_id=row_run)
                 elif isinstance(status, str) and status:
-                    yield Event(at, lost=status)
+                    yield Event(at, lost=status, run_id=row_run)
                 else:
                     raise ValueError("视觉事件缺少 result")
             except ValueError as error:

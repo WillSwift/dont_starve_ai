@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "mode": "synthetic",
+  "season_days": {"autumn": 2, "winter": 2, "spring": 2, "summer": 2},
+  "max_gap_seconds": 1,
+  "worlds": [
+    {"id": "autumn_start", "start_season": "autumn", "trace": "autumn_start.jsonl"},
+    {"id": "spring_start", "start_season": "spring", "trace": "spring_start.jsonl"},
+    {"id": "missing_day", "start_season": "autumn", "trace": "missing_day.jsonl"}
+  ]
+}

@@ -25,6 +25,7 @@ MAX_REGIONS = 64
 FIXED_FIELDS = frozenset({"hud.phase", "hud.day", "hud.health", "hud.hunger", "hud.sanity", "hud.hand", "nav.area"})
 STATE_OPTIONS = {
     "world.light": frozenset({"lit", "dark"}),
+    "hud.season": frozenset({"autumn", "winter", "spring", "summer"}),
     "risk.level": frozenset({"clear", "near"}),
     "base.site": frozenset({"clear", "blocked"}),
     "base.structure": frozenset({"present", "absent"}),

@@ -79,6 +79,10 @@ openspec list --specs
 
 使用 `base-replay` 逐帧核对放置、到访、归返和危险撤离。见 [V0.6 复现记录](docs/v0.6-base-replay.md)。
 
+## V1.0 合成四季证据核验
+
+使用 `season-audit` 核对合成世界的逐日证据、四季相序及跨周期首日。见 [四季证据说明](docs/v1.0-season-audit.md)。
+
 ## 项目导航
 
 - [开发规则与安全边界](AGENTS.md)
