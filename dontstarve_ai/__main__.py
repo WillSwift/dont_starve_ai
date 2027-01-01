@@ -77,6 +77,8 @@ def parse_args(argv=None):
     expedition.add_argument("--survival-policy", type=Path, required=True)
     expedition.add_argument("--trace", type=Path, required=True)
     expedition.add_argument("--slots", type=int, choices=range(1, 21), required=True)
+    knowledge = commands.add_parser("knowledge-check", help="只读核对游戏知识的来源、版本和依赖")
+    knowledge.add_argument("--directory", type=Path, default=Path("knowledge"))
     test = commands.add_parser("input-test", help="仅供取得单独授权后的单次键鼠测试")
     test.add_argument("--hwnd", type=lambda value: int(value, 0), required=True)
     action = test.add_mutually_exclusive_group(required=True)
@@ -354,6 +356,10 @@ def input_test(args, windows, candidate) -> int:
 def main(argv=None, *, windows_factory=WinWindows) -> int:
     args = parse_args(argv)
     try:
+        if args.command == "knowledge-check":
+            from .knowledge_audit import audit_cli
+
+            return audit_cli(args.directory)
         if args.command == "expedition-replay":
             from .expedition_replay import expedition_cli
 
