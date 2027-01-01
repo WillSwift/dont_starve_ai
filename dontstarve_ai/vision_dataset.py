@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import csv
 import json
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
+from io import TextIOWrapper
+from itertools import chain
 from pathlib import Path
 from shutil import copyfile, rmtree
 
@@ -78,15 +81,45 @@ def _header(fields: list[str]) -> list[str]:
     return ["png", "session", *fields]
 
 
-def _annotation_table(directory: Path, samples: list[dict], fields: list[str]) -> None:
+def _annotation_table(directory: Path, samples: list[dict], fields: list[str], annotations: dict[str, dict]) -> None:
     with (directory / "labels.tsv").open("x", encoding="utf-8-sig", newline="") as sink:
         writer = csv.writer(sink, delimiter="\t")
         writer.writerow(_header(fields))
         for sample in samples:
-            writer.writerow([sample["png"], sample["session"], *([""] * len(fields))])
+            labels = annotations.get(sample["png"], {})
+            cells = [labels.get(field, "") for field in fields]
+            writer.writerow([sample["png"], sample["session"], *("-" if value is None else value for value in cells)])
 
 
-def prepare(profile_path: Path, captures: list[Path], output: Path, categories: list[str], sample_kind: str) -> dict:
+def _capture_samples(captures: list[Path]):
+    for directory in captures:
+        for source, row, run in capture_records(directory.resolve()):
+            if source is None:
+                continue
+            yield source, {
+                "session": row["session"], "pixel_sha256": row["pixel_sha256"],
+                "capture": {
+                    "run_id": row["run_id"], "frame_id": row.get("frame_id"), "saved_utc": row.get("utc"),
+                    "game_version": run.get("game_version"), "frame_started": row.get("frame_started"),
+                    "frame_published": row.get("frame_published"), "geometry": row.get("geometry"),
+                },
+            }, {}
+
+
+def _existing_samples(dataset: Path | None, profile: VisionProfile, classes: list[tuple[str, str]], sample_kind: str):
+    if dataset is None:
+        return
+    draft, previous_classes, annotations = _annotated_draft(profile, dataset)
+    if previous_classes != classes or draft["sample_kind"] != sample_kind:
+        raise ValueError("补采须使用原有评估类别、顺序及样本类型")
+    for row in draft["samples"]:
+        yield local_png(dataset, row["png"]), row, annotations[row["png"]]
+
+
+def prepare(
+    profile_path: Path, captures: list[Path], output: Path, categories: list[str], sample_kind: str,
+    *, extend: Path | None = None,
+) -> dict:
     profile = VisionProfile(profile_path)
     targets = []
     for category in categories:
@@ -96,39 +129,30 @@ def prepare(profile_path: Path, captures: list[Path], output: Path, categories: 
         targets.append({"field": field, "value": value})
     classes, allowed = evaluation_classes(profile, {"classes": targets})
     fields = _fields(classes)
-    kept = []
+    kept, carried = [], {}
     seen = set()
     duplicates = 0
+    sources = chain(_existing_samples(extend, profile, classes, sample_kind), _capture_samples(captures))
     output.mkdir(parents=True, exist_ok=False)
     try:
-        image_dir = output / "images"
-        image_dir.mkdir()
-        for directory in captures:
-            for source, row, run in capture_records(directory.resolve()):
-                if source is None:
-                    continue
-                session = row["session"]
-                if session in profile.sessions:
-                    raise ValueError(f"评估与模板共享采集会话 · {session}")
-                name = f"images/{len(kept) + 1:04}.png"
-                copyfile(source, output / name)
-                _, digest = evaluation_image(profile, output / name, expected_digest=row["pixel_sha256"])
-                if digest in profile.template_digests:
-                    raise ValueError(f"评估画面与模板像素相同 · {source}")
-                if digest in seen:
-                    duplicates += 1
-                    (output / name).unlink()
-                    continue
-                seen.add(digest)
-                kept.append({
-                    "png": name, "session": session, "pixel_sha256": digest, "labels": {},
-                    "capture": {
-                        "run_id": row["run_id"], "frame_id": row.get("frame_id"), "saved_utc": row.get("utc"),
-                        "game_version": run.get("game_version"), "frame_started": row.get("frame_started"),
-                        "frame_published": row.get("frame_published"), "geometry": row.get("geometry"),
-                    },
-                })
-        _annotation_table(output, kept, fields)
+        (output / "images").mkdir()
+        for source, row, labels in sources:
+            if row["session"] in profile.sessions:
+                raise ValueError(f"评估与模板共享采集会话 · {row['session']}")
+            name = f"images/{len(kept) + 1:04}.png"
+            copyfile(source, output / name)
+            _, digest = evaluation_image(profile, output / name, expected_digest=row["pixel_sha256"])
+            if digest in profile.template_digests:
+                raise ValueError(f"评估画面与模板像素相同 · {source}")
+            if digest in seen:
+                duplicates += 1
+                (output / name).unlink()
+                continue
+            seen.add(digest)
+            kept.append({**row, "png": name, "labels": {}})
+            if labels:
+                carried[name] = labels
+        _annotation_table(output, kept, fields, carried)
         _write_json(output / "draft.json", {
             "version": 1, "draft": True, "sample_kind": sample_kind,
             "profile_sha256": profile.fingerprint, "classes": targets, "samples": kept,
@@ -139,7 +163,7 @@ def prepare(profile_path: Path, captures: list[Path], output: Path, categories: 
         raise
     return {
         "directory": str(output.resolve()), "samples": len(kept), "duplicate_frames": duplicates,
-        "sessions": sorted({row["session"] for row in kept}),
+        "carried_labeled_frames": len(carried), "sessions": sorted({row["session"] for row in kept}),
         "allowed_labels": {field: sorted(allowed[field]) for field in fields},
     }
 
@@ -147,7 +171,10 @@ def prepare(profile_path: Path, captures: list[Path], output: Path, categories: 
 def _read_annotations(path: Path, samples: list[dict], fields: list[str], allowed: dict) -> dict[str, dict]:
     by_name = {row["png"]: row for row in samples}
     annotations = {}
-    with path.open(encoding="utf-8-sig", newline="") as source:
+    with path.open("rb") as stream, TextIOWrapper(
+        stream, encoding="utf-16" if stream.peek(2)[:2] in {BOM_UTF16_BE, BOM_UTF16_LE} else "utf-8-sig",
+        newline="",
+    ) as source:
         reader = csv.reader(source, delimiter="\t", strict=True)
         if next(reader, None) != _header(fields):
             raise ValueError("标注表必须保留原有的 PNG、会话及标签列")
@@ -174,25 +201,33 @@ def _read_annotations(path: Path, samples: list[dict], fields: list[str], allowe
     return annotations
 
 
-def finalize(profile_path: Path, dataset: Path, filename: str) -> dict:
-    if Path(filename).name != filename or Path(filename).suffix != ".json" or filename == "draft.json":
-        raise ValueError("输出名称须为数据目录内的 JSON 文件名，且不能使用 draft.json")
-    profile = VisionProfile(profile_path)
+def _annotated_draft(profile: VisionProfile, dataset: Path) -> tuple[dict, list[tuple[str, str]], dict[str, dict]]:
     draft = load_json(dataset / "draft.json")
     if draft.get("draft") is not True or draft.get("profile_sha256") != profile.fingerprint:
         raise ValueError("标注草稿与固定的视觉配置不一致")
+    if draft.get("sample_kind") not in ("gameplay", "synthetic"):
+        raise ValueError("标注草稿的样本类型无效")
     classes, allowed = evaluation_classes(profile, draft)
     samples = draft.get("samples")
     if not isinstance(samples, list) or not samples or not all(
         isinstance(row, dict) and isinstance(row.get("png"), str) and valid_session(row.get("session"))
         and isinstance(row.get("pixel_sha256"), str) and len(row["pixel_sha256"]) == 64
         for row in samples
-    ) or len({row["png"] for row in samples}) != len(samples):
+    ) or len({row["png"] for row in samples}) != len(samples) or len({row["pixel_sha256"] for row in samples}) != len(samples):
         raise ValueError("标注草稿的样本数据无效")
     try:
         annotations = _read_annotations(dataset / "labels.tsv", samples, _fields(classes), allowed)
     except csv.Error as error:
         raise ValueError(f"标注表格式错误 · {error}") from error
+    return draft, classes, annotations
+
+
+def finalize(profile_path: Path, dataset: Path, filename: str) -> dict:
+    if Path(filename).name != filename or Path(filename).suffix != ".json" or filename == "draft.json":
+        raise ValueError("输出名称须为数据目录内的 JSON 文件名，且不能使用 draft.json")
+    profile = VisionProfile(profile_path)
+    draft, classes, annotations = _annotated_draft(profile, dataset)
+    samples = draft["samples"]
     labeled = [{**row, "labels": annotations[row["png"]]} for row in samples if annotations[row["png"]]]
     if not labeled:
         raise ValueError("标注表中尚无人工标签")

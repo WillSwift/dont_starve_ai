@@ -48,6 +48,7 @@ def parse_args(argv=None):
     prepare.add_argument("--class", dest="categories", action="append", required=True, help="待验类别 FIELD=VALUE，可重复")
     prepare.add_argument("--sample-kind", choices=("gameplay", "synthetic"), required=True)
     prepare.add_argument("--output", type=Path, required=True, help="新数据目录")
+    prepare.add_argument("--extend", type=Path, help="从已有留出目录继承人工标注")
     label = commands.add_parser("vision-label", help="读取人工填写的 labels.tsv 并生成评估清单")
     label.add_argument("--profile", type=Path, required=True)
     label.add_argument("--dataset", type=Path, required=True, help="准备步骤创建的数据目录")
@@ -411,7 +412,9 @@ def main(argv=None, *, windows_factory=WinWindows) -> int:
             from .vision_dataset import finalize, prepare
 
             if args.command == "vision-prepare":
-                result = prepare(args.profile, args.capture, args.output, args.categories, args.sample_kind)
+                result = prepare(
+                    args.profile, args.capture, args.output, args.categories, args.sample_kind, extend=args.extend,
+                )
             else:
                 result = finalize(args.profile, args.dataset, args.name)
             print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))

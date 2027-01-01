@@ -642,3 +642,54 @@ def test_trace_output_is_preserved_on_error(tmp_path, capsys, profile_path, exis
     else:
         assert "像素摘要" in capsys.readouterr().err
         assert not output.exists()
+
+
+def test_extend_preserves_utf16_manual_labels_and_deduplicates(tmp_path, profile_path, capsys):
+    first, second = tmp_path / "run-a", tmp_path / "run-b"
+    record_series(first, "holdout-1", [screen(0), screen(1, "dusk", False)])
+    record_series(second, "holdout-2", [screen(1, "dusk", False), screen(2)])
+    old, new = tmp_path / "holdout", tmp_path / "holdout-v2"
+    prepare(profile_path, [first], old, TARGETS, "synthetic")
+    annotations(old, [("day", "present"), ("dusk", "-")])
+    table = old / "labels.tsv"
+    table.write_text(table.read_text(encoding="utf-8-sig"), encoding="utf-16")
+    source_table = table.read_bytes()
+    old_report = finalize(profile_path, old, "holdout.json")
+    assert old_report["labeled_frames"] == 2
+
+    assert cli.main([
+        "vision-prepare", "--profile", str(profile_path), "--capture", str(second),
+        "--class", TARGETS[0], "--class", TARGETS[1], "--sample-kind", "synthetic",
+        "--extend", str(old), "--output", str(new),
+    ]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["samples"], result["carried_labeled_frames"], result["duplicate_frames"]) == (3, 2, 1)
+    with (new / "labels.tsv").open(encoding="utf-8-sig", newline="") as source:
+        _, *rows = list(csv.reader(source, delimiter="\t"))
+    assert [row[2:] for row in rows] == [["day", "present"], ["dusk", "-"], ["", ""]]
+    assert [row[1] for row in rows] == ["holdout-1", "holdout-1", "holdout-2"]
+    assert table.read_bytes() == source_table
+    assert len(list((old / "images").iterdir())) == 2
+
+    label = finalize(profile_path, new, "holdout.json")
+    assert label["labeled_frames"] == 2
+    assert [(row["positive"], row["negative"]) for row in label["classes"]] == [(1, 1), (1, 1)]
+
+
+@pytest.mark.parametrize("issue,expected", [
+    ("class", "原有评估类别"), ("kind", "样本类型"), ("png", "像素摘要"),
+])
+def test_extend_rechecks_frozen_protocol_and_original_images(tmp_path, profile_path, issue, expected):
+    first, second = tmp_path / "first", tmp_path / "second"
+    record_series(first, "holdout-1", [screen(0)])
+    record_series(second, "holdout-2", [screen(1)])
+    old, new = tmp_path / "old", tmp_path / "new"
+    prepare(profile_path, [first], old, TARGETS, "synthetic")
+    if issue == "png":
+        image, = (old / "images").glob("*.png")
+        write_png(image, screen(60))
+    classes = ["hud.phase=dusk", TARGETS[1]] if issue == "class" else TARGETS
+    kind = "gameplay" if issue == "kind" else "synthetic"
+    with pytest.raises(ValueError, match=expected):
+        prepare(profile_path, [second], new, classes, kind, extend=old)
+    assert (old / "draft.json").exists() and not new.exists()
