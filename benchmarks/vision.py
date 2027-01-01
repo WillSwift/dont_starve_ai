@@ -27,11 +27,22 @@ FEATURES = [
 ]
 
 
-def fixture(root):
+def fixture(root, paired_slots=0):
     rng = np.random.default_rng(42)
     rgb = rng.integers(0, 65, (720, 1280, 3), dtype=np.uint8)
     regions = []
-    for index, (name, box, values, side) in enumerate(FEATURES):
+    features = FEATURES
+    if paired_slots:
+        slots = []
+        for index in range(paired_slots):
+            left = 65 + 56 * index
+            slot = f"{index + 1:02}"
+            slots.extend((
+                (f"inventory.{slot}", (left, 665, left + 28, 701), ["twigs", "empty", "cut_grass", "flint"], 22),
+                (f"inventory_count.{slot}", (left + 29, 672, left + 49, 704), list("123456789"), 14),
+            ))
+        features = FEATURES[:-3] + slots + FEATURES[-1:]
+    for index, (name, box, values, side) in enumerate(features):
         templates = []
         for version, value in enumerate(values):
             bitmap = rng.integers(135, 255, (side, side, 3), dtype=np.uint8)
@@ -71,17 +82,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=60)
     parser.add_argument("--split", action="store_true", help="附加 HUD、资源及无目标场景")
+    parser.add_argument("--paired-slots", type=int, choices=range(1, 21), default=0,
+                        help="用指定数量的独立图标和数量区替换原有两格")
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("至少测量一次")
     report = {
         "platform": platform(), "python": python_version(), "opencv": cv2.__version__,
         "numpy": np.__version__, "opencv_threads": cv2.getNumThreads(), "seed": 42,
-        "warmup": 10, "samples": args.samples,
+        "warmup": 10, "samples": args.samples, "paired_slots": args.paired_slots,
     }
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        rgb, regions = fixture(root)
+        rgb, regions = fixture(root, args.paired_slots)
+        report["regions"] = len(regions)
+        report["templates"] = sum(len(region["templates"]) for region in regions)
         groups = {"all": regions}
         if args.split:
             groups.update(hud_inventory=regions[:-1], grass=regions[-1:], absent=regions)
