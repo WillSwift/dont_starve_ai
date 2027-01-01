@@ -65,6 +65,7 @@ class SurvivalReplay:
         self.area: str | None = None
         self.started_at: float | None = None
         self.latest_at: float | None = None
+        self.last_living_at: float | None = None
         self.inventory: Inventory | None = None
         self.pending: PlannedAction | None = None
         self.loop: ActionReplay | None = None
@@ -88,6 +89,10 @@ class SurvivalReplay:
             self._stop(event.at, "run_timeout")
             return
 
+        gap = self.policy.max_evidence_gap
+        if gap is not None and self.last_living_at is not None and event.at - self.last_living_at > gap:
+            self._stop(event.at, "evidence_gap", last_observed_at=self.last_living_at, limit_seconds=gap)
+            return
         sample = self.order.accept(event)
         if sample is None:
             self._advance(Event(event.at))
@@ -98,6 +103,10 @@ class SurvivalReplay:
         if view.hunger == 0 or view.health == 0:
             self._stop(event.at, "no_hunger" if view.hunger == 0 else "no_health", frame_id=sample.frame_id)
             return
+        if view.day is not None and view.phase in PHASES and all(
+            value is not None for value in (view.health, view.hunger, view.light)
+        ):
+            self.last_living_at = sample.observed_at
         night, problem = self.clock.observe(view, sample)
         if problem:
             self._stop(event.at, problem, frame_id=sample.frame_id)
@@ -119,11 +128,17 @@ class SurvivalReplay:
         if not self._advance(Event(event.at, projected)):
             return
         if prior is not None and self.pending is not None:
-            if (view.light == "dark" and prior.kind != "equip_light") or (
+            light_priority = (view.light == "dark" and prior.kind != "equip_light") or (
                 view.phase in {"dusk", "night"} and prior.kind == "explore"
-            ):
-                self._record(event.at, "preempted", action_id=self.actions, reason="lighting_priority",
-                             frame_id=sample.frame_id)
+            )
+            hunger_priority = (
+                view.light == "lit" and view.hunger is not None and view.hunger < self.policy.critical_below
+                and self.inventory is not None and self.inventory.counts[self.policy.food] > 0
+                and prior.kind not in {"eat", "equip_light"}
+            )
+            if light_priority or hunger_priority:
+                reason = "lighting_priority" if light_priority else "hunger_priority"
+                self._record(event.at, "preempted", action_id=self.actions, reason=reason, frame_id=sample.frame_id)
                 self.pending = self.loop = None
             elif prior.kind == "gather":
                 field = target_field(prior.subject)
@@ -230,6 +245,7 @@ class SurvivalReplay:
     def report(self) -> dict:
         return {
             "mode": "offline_synthetic", "status": self.status, "reason": self.reason,
+            "last_living_at": self.last_living_at, "max_evidence_gap_seconds": self.policy.max_evidence_gap,
             "confirmed_nights": self.clock.nights, "visits": dict(self.visits),
             "confirmed_actions": dict(self.confirmed),
             "inventory": dict(self.inventory.counts) if self.inventory is not None else None,

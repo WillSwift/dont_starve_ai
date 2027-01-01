@@ -16,5 +16,6 @@
     "ridge": {
       "south": "grove"
     }
-  }
+  },
+  "max_evidence_gap_seconds": 1.5
 }

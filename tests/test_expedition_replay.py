@@ -111,3 +111,16 @@ def test_terminal_health_cancels_retreat_without_next_action(tmp_path, capsys):
     retreat = data["retreats"][0]
     assert retreat["status"] == "stopped" and retreat["return_frame_id"] is None
     assert sum(row["event"] == "planned" for row in retreat["events"]) == 1
+
+
+def test_gap_during_base_prevents_later_expedition_handoff(tmp_path, capsys):
+    path = tmp_path / "trace.jsonl"
+    rows = generate("routine", path)
+    for row in rows[1:]:
+        row["monotonic"] += 3
+        row["observed_at"] += 3
+    edit_trace(path, rows)
+    assert cli.main(args(path)) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["reason"] == "evidence_gap"
+    assert not any(row["event"] == "base_to_survival" for row in report["transitions"])

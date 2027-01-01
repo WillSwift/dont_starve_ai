@@ -145,3 +145,31 @@ def test_policy_rejects_dangling_route(tmp_path, capsys):
     policy.write_text(json.dumps(data), encoding="utf-8")
     assert cli.main(argv(SCENARIOS / "opening-1.jsonl", policy=policy)) == 1
     assert "目的地无效" in capsys.readouterr().err
+
+
+def test_valid_later_phase_cannot_fill_gap_in_living_evidence(tmp_path, capsys):
+    result = replay(tmp_path, capsys, [
+        visual(0), visual(3, health=None), visual(7, phase="dusk"),
+    ])
+    assert result["status"] == "stopped" and result["reason"] == "evidence_gap"
+    assert result["last_living_at"] == 0 and result["max_evidence_gap_seconds"] == 1.5
+    assert result["confirmed_nights"] == []
+
+
+def test_visible_food_preempts_nonurgent_crafting_in_lit_dusk(tmp_path, capsys):
+    stocks = ("twigs-2", "cut_grass-2", "berries-1", "empty")
+    result = replay(tmp_path, capsys, [
+        visual(0, hunger=55, slots=stocks,
+               extra={"craft.craft_torch": {"value": "available", "reason": "matched"}}),
+        visual(1, phase="dusk", hunger=9, slots=stocks),
+    ])
+    assert [row["kind"] for row in result["events"] if row["event"] == "planned"] == ["craft", "eat"]
+    assert any(row.get("reason") == "hunger_priority" for row in result["events"])
+
+
+def test_darkness_has_priority_over_urgent_food(tmp_path, capsys):
+    result = replay(tmp_path, capsys, [
+        visual(0, slots=("torch-1", "berries-1", "empty", "empty")),
+        visual(1, phase="dusk", light="dark", hunger=9, slots=("torch-1", "berries-1", "empty", "empty")),
+    ])
+    assert [row["kind"] for row in result["events"] if row["event"] == "planned"] == ["equip_light"]

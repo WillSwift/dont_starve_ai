@@ -21,6 +21,7 @@ class SurvivalPolicy:
     eat_below: int
     critical_below: int
     areas: dict[str, dict[str, str]]
+    max_evidence_gap: float | None
 
     @classmethod
     def load(cls, path: Path, catalog: Catalog) -> SurvivalPolicy:
@@ -41,7 +42,10 @@ class SurvivalPolicy:
         critical, eat = data.get("critical_below"), data.get("eat_below")
         if type(critical) is not int or type(eat) is not int or not 1 <= critical < eat <= 200:
             raise ValueError("饥饿阈值须为有序正整数且不超过 200")
-        return cls(food, recipe, eat, critical, area_graph(data.get("areas")))
+        gap = data.get("max_evidence_gap_seconds")
+        if gap is not None and (type(gap) not in (int, float) or not 0.5 <= gap <= 60):
+            raise ValueError("合成生存的最大观测间隔须为 0.5 至 60 秒")
+        return cls(food, recipe, eat, critical, area_graph(data.get("areas")), gap)
 
 
 def _number(value, limit: int) -> int | None:
@@ -132,7 +136,7 @@ def choose_survival_action(
             return _equip(policy, inventory, sample)
         return None, "unsafe_darkness"
 
-    if view.phase == "dusk" and not held:
+    if view.phase == "dusk" and not held and view.hunger >= policy.critical_below:
         if portable and view.hand == "empty":
             return _equip(policy, inventory, sample)
         if portable:

@@ -6,8 +6,16 @@
   "eat_below": 45,
   "critical_below": 15,
   "areas": {
-    "meadow": {"east": "grove", "north": "ridge"},
-    "grove": {"west": "meadow"},
-    "ridge": {"south": "meadow"}
-  }
+    "meadow": {
+      "east": "grove",
+      "north": "ridge"
+    },
+    "grove": {
+      "west": "meadow"
+    },
+    "ridge": {
+      "south": "meadow"
+    }
+  },
+  "max_evidence_gap_seconds": 1.5
 }
