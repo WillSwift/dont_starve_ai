@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, replace
-from threading import Lock
+from threading import Event, Lock, Thread
 from time import monotonic
 
 
@@ -124,18 +124,25 @@ class Loopback:
         )
         return endpoint
 
+    def check(self):
+        if self.stream is None or self.buffer is None:
+            raise RuntimeError("audio_not_open")
+        if not self.stream.is_active():
+            raise RuntimeError("audio_device_inactive")
+        endpoint = self.buffer.endpoint
+        device = self.api.get_device_info_by_index(endpoint.index)
+        if device.get("name") != endpoint.name or not device.get("isLoopbackDevice"):
+            raise RuntimeError("audio_endpoint_changed")
+        if (int(device["defaultSampleRate"]), int(device["maxInputChannels"])) != (
+            endpoint.rate, endpoint.channels
+        ):
+            raise RuntimeError("audio_format_changed")
+
     def read(self) -> list[AudioBlock]:
         if self.stream is None or self.buffer is None:
             raise RuntimeError("audio_not_open")
         try:
-            if not self.stream.is_active():
-                raise RuntimeError("audio_device_inactive")
-            device = self.api.get_device_info_by_index(self.buffer.endpoint.index)
-            endpoint = self.buffer.endpoint
-            if (int(device["defaultSampleRate"]), int(device["maxInputChannels"])) != (
-                endpoint.rate, endpoint.channels
-            ):
-                raise RuntimeError("audio_format_changed")
+            self.check()
         except Exception:
             self.close()
             raise
@@ -150,3 +157,86 @@ class Loopback:
             if self.api is not None:
                 api, self.api = self.api, None
                 api.terminate()
+
+
+class AudioMonitor:
+    """在独立线程检查与关闭播放设备，画面循环仅读取有界缓冲。"""
+
+    def __init__(self, factory=None, *, clock=monotonic, state_factory=None):
+        if factory is None:
+            from .playback_state import PlaybackState
+
+            factory = Loopback
+            state_factory = PlaybackState
+        self.factory = factory
+        self.state_factory = state_factory
+        self.clock = clock
+        self.cancel = Event()
+        self.ready = Event()
+        self.closed = Event()
+        self.buffer = None
+        self.failure = None
+        self.last_check = None
+        self.thread = None
+
+    def open(self, index):
+        if self.thread is not None:
+            raise RuntimeError("audio_session_already_used")
+        self.thread = Thread(target=self._run, args=(index,), daemon=True)
+        self.thread.start()
+        if not self.ready.wait(3):
+            self.cancel.set()
+            raise RuntimeError("audio_open_timeout")
+        if self.failure:
+            raise RuntimeError(self.failure)
+        return self.buffer.endpoint
+
+    def _run(self, index):
+        device = None
+        state = None
+        try:
+            device = self.factory()
+            endpoint = device.open(index)
+            if self.state_factory:
+                state = self.state_factory(endpoint.name)
+                state.check()
+            self.buffer = device.buffer
+            self.last_check = self.clock()
+            self.ready.set()
+            while not self.cancel.wait(0.05):
+                if state:
+                    state.check()
+                device.check()
+                self.last_check = self.clock()
+        except Exception as error:
+            self.failure = f"{type(error).__name__}: {error}"
+        finally:
+            self.ready.set()
+            try:
+                if device:
+                    device.close()
+            except Exception as error:
+                self.failure = f"{self.failure or 'audio_close_failed'} · {error}"
+            finally:
+                try:
+                    if state:
+                        state.close()
+                finally:
+                    self.closed.set()
+
+    def read(self):
+        if self.last_check is None or self.cancel.is_set():
+            raise RuntimeError("audio_not_open")
+        if self.clock() - self.last_check >= 0.5:
+            self.failure = self.failure or "audio_health_timeout"
+        if self.failure:
+            self.cancel.set()
+            self.buffer.drain()
+            raise RuntimeError(self.failure)
+        return self.buffer.drain()
+
+    def close(self):
+        self.cancel.set()
+        if self.thread:
+            self.thread.join(0.05)
+        return self.closed.is_set()

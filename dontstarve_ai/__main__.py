@@ -96,7 +96,14 @@ def parse_args(argv=None):
     action = test.add_mutually_exclusive_group(required=True)
     action.add_argument("--click", type=int, nargs=2, metavar=("X", "Y"))
     action.add_argument("--tap", choices=("W", "A", "S", "D"))
+    action.add_argument("--hold", choices=("W", "A", "S", "D"), help="单次有界方向键，须指定 --hold-ms")
+    test.add_argument("--hold-ms", type=int)
     args = parser.parse_args(argv)
+    if args.command == "input-test" and (
+        (args.hold and (args.hold_ms is None or not 1 <= args.hold_ms <= 500))
+        or (not args.hold and args.hold_ms is not None)
+    ):
+        test.error("持续方向键须明确指定 1 至 500 毫秒，其他动作禁止设置时长。")
     if args.command == "observe" and (
         not 0 <= args.delay <= 60 or not 1 <= args.seconds <= 3600
     ):
@@ -171,13 +178,13 @@ class Preview:
         self.root.destroy()
 
 
-def _new_journal():
+def _new_journal(*, mode="observe"):
     run_id = uuid4().hex
-    return Journal(Path("runs") / run_id, run_id=run_id)
+    return Journal(Path("runs") / run_id, run_id=run_id, mode=mode)
 
 
 def observe(args, windows, candidate) -> int:
-    from .audio import Loopback
+    from .audio import AudioMonitor
 
     journal = _new_journal()
     print(f"观察模式 · 输出 {journal.directory.resolve()}")
@@ -205,7 +212,7 @@ def observe(args, windows, candidate) -> int:
         sleep(args.delay)
         if args.audio_device is not None:
             try:
-                sound = Loopback()
+                sound = AudioMonitor()
                 endpoint = sound.open(args.audio_device)
                 status = "音频等待数据 · 系统混音"
                 journal("audio", "opened", endpoint=asdict(endpoint), source="endpoint_mix",
@@ -263,8 +270,12 @@ def observe(args, windows, candidate) -> int:
                         status = "音频无新数据 · 系统混音"
                 except (OSError, ValueError, RuntimeError) as error:
                     audio_failed = True
-                    journal("audio", "interrupted", reason=str(error))
-                    sound.close()
+                    dropped, discontinuities = sound.buffer.counters()
+                    discontinuities += 1
+                    journal("audio", "interrupted", reason=str(error), dropped=dropped,
+                            discontinuities=discontinuities, game_attributed=False,
+                            endpoint=asdict(endpoint), requires_reselection=True)
+                    journal("audio", "closed" if sound.close() else "closing", reason=sound.failure)
                     sound = None
                     status = "音频中断 · 需重选端点"
             if preview and now >= next_preview:
@@ -320,42 +331,82 @@ def input_test(args, windows, candidate) -> int:
     from .worker import InputTest
 
     point = tuple(args.click) if args.click else None
-    key = ord(args.tap) if args.tap else None
-    action = "click" if point else "tap"
+    if point is not None and candidate.identity.is_game:
+        print("游戏点击已锁定，等待核实菜单响应。", file=sys.stderr)
+        return 1
+    if candidate.identity.is_game:
+        print("实机输入已锁定，等待验证独立暂停保护。", file=sys.stderr)
+        return 1
+    direction = args.hold or args.tap
+    key = ord(direction) if direction else None
+    action = "click" if point else "hold" if args.hold else "tap"
+    hold_ms = args.hold_ms or 0
     print(f"将测试 HWND {candidate.identity.hwnd:#x} · {candidate.title}")
-    print(f"仅执行一次 {action} {point or args.tap}，启动后最多等待 12 秒。")
+    print(f"仅执行一次 {action} {point or direction}，保持 {hold_ms} 毫秒，启动后最多等待 12 秒。")
     print("请先取得本次实际输入授权。全局急停 Ctrl+Alt+F10。")
     if input("已有授权且同意启用时输入 ENABLE：").strip() != "ENABLE":
         return 1
-    journal = _new_journal()
-    approval = Approval(action, monotonic() + 12, key=key, point=point)
+    journal = _new_journal(mode="input-test")
+    approval = Approval(action, monotonic() + 12, key=key, point=point, hold_ms=hold_ms)
     backend = MSSCapture()
     try:
-        worker = InputTest(candidate.identity, approval, journal)
+        worker = InputTest(candidate.identity, approval, journal, game_hold=bool(args.hold))
         try:
             target = Capture(Binding(windows, candidate.identity), backend.grab)
             print("请手动切回游戏，并在接下来的测试中保持焦点和鼠标位置稳定。")
-            ready = dispatched = False
+            ready = dispatched = holding = False
+            request = None
+            before = None
+            completed_at = None
             after = monotonic() + 3
             while monotonic() < approval.expires:
                 for result, reason in worker.responses():
                     if result == "ready":
                         ready = True
+                    elif result == "holding" and request and reason == request.id:
+                        holding = True
+                    elif result == "sent" and request and reason == request.id:
+                        holding = False
+                        completed_at = monotonic()
                     else:
+                        journal("input_evidence", "failed", request_id=request.id if request else None,
+                                reason=str(reason), worker_result=result)
                         print(f"输入测试 {result} · {reason} · {journal.directory}")
-                        return 0 if result == "sent" else 1
-                if worker.worker.exitcode is not None:
+                        return 1
+                if worker.worker.exitcode is not None and completed_at is None:
+                    journal("input_evidence", "failed", request_id=request.id if request else None,
+                            reason="worker_exit_without_ack", exitcode=worker.worker.exitcode)
                     return 1
                 frame = target.sample()
+                if dispatched and (frame is None or frame.snapshot != request.frame.snapshot):
+                    journal("input_evidence", "failed", reason=target.status)
+                    return 1
+                if holding and completed_at is None and worker.worker.exitcode is None:
+                    worker.update(frame, None)
+                if completed_at is not None and frame.started >= completed_at + 0.5:
+                    after_path = target.save(journal.directory)
+                    released = not windows.is_pressed(key if key else 1)
+                    journal("input_evidence", "awaiting_review" if released else "failed",
+                            request_id=request.id, before=str(before), after=str(after_path),
+                            released=released, frame_id=frame.id, frame_started=frame.started)
+                    print(f"释放复查 {released} · 请核对前后截图 · {journal.directory}")
+                    return 0 if released else 1
                 if ready and not dispatched and frame and monotonic() >= after:
+                    last_snapshot = frame.snapshot
+                    before = target.save(journal.directory)
+                    frame = target.sample()
+                    if not frame or frame.snapshot != last_snapshot:
+                        journal("input_evidence", "failed", reason="target_changed_after_save")
+                        return 1
                     now = monotonic()
                     request = Request(uuid4().hex, action, frame, now + 0.25, key=key,
                                       x=point[0] if point else None, y=point[1] if point else None,
-                                      created=now)
+                                      created=now, hold_ms=hold_ms)
                     worker.update(frame, request)
                     dispatched = True
-                sleep(0.1)
+                sleep(0.05 if dispatched else 0.1)
             print("测试时限结束。")
+            journal("input_evidence", "failed", reason="timeout", request_id=request.id if request else None)
             return 1
         finally:
             worker.close()
@@ -366,6 +417,8 @@ def input_test(args, windows, candidate) -> int:
 
 
 def main(argv=None, *, windows_factory=WinWindows) -> int:
+    if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
     args = parse_args(argv)
     try:
         if args.command == "action-proof":

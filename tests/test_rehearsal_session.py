@@ -54,8 +54,8 @@ def test_next_request_requires_complete_verified_sample(monkeypatch, tmp_path, c
         observer.record = accept
         return observer
 
-    monkeypatch.setattr(rehearsal, "QueueReceipts", listen)
-    monkeypatch.setattr(rehearsal, "WindowReceipts", listen)
+    monkeypatch.setattr("dontstarve_ai.receipt.QueueReceipts", listen)
+    monkeypatch.setattr("dontstarve_ai.receipt.WindowReceipts", listen)
     replies = [("ready", None)]
     requests = []
 

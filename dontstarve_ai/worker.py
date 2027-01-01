@@ -49,6 +49,20 @@ class StopHotkey:
 MAX_SAMPLES = 15
 
 
+def poll_observation(pipe, guard, timeout):
+    """Windows 请求端异常退出时，轮询也可能早于 recv 报告管道断开。"""
+    try:
+        return pipe.poll(timeout)
+    except (EOFError, BrokenPipeError):
+        guard.stop("parent_exited")
+    except OSError as error:
+        if getattr(error, "winerror", None) not in (109, 232, 233):
+            guard.stop("ipc_error")
+            raise
+        guard.stop("parent_exited")
+    return False
+
+
 def receive_observation(pipe, guard):
     """请求端异常退出时，先撤销许可，再离开安全循环。"""
     try:
@@ -69,7 +83,7 @@ def finish_held_action(pipe, guard, hotkey, snapshot):
         guard.tick(hotkey=hotkey)
         if not guard.held or guard.state != "armed":
             break
-        if not pipe.poll(0.005):
+        if not poll_observation(pipe, guard, 0.005):
             continue
         observation = receive_observation(pipe, guard)
         if observation is None:
@@ -90,9 +104,13 @@ def _run(pipe, identity: Identity, approval: Approval, directory, run_id, *,
     guard = None
     try:
         journal = Journal(directory, run_id=run_id, mode="input-test")
+        if rehearsal_pid is None and identity.is_game and approval.action == "click":
+            journal("input_lock", "blocked", reason="game_click_response_unverified")
+            pipe.send(("failed", "game_click_response_unverified"))
+            return
         if game_hold and (rehearsal_pid is not None or not identity.is_game or samples != 1
-                          or approval.action != "hold" or approval.key not in b"WASD"
-                          or not 1 <= approval.hold_ms <= 500):
+                          or approval.action != "hold" or approval.key not in (87, 65, 83, 68)
+                          or type(approval.hold_ms) is not int or not 1 <= approval.hold_ms <= 500):
             journal("input_lock", "blocked", reason="invalid_hold_scope")
             pipe.send(("failed", "invalid_hold_scope"))
             return
@@ -104,6 +122,10 @@ def _run(pipe, identity: Identity, approval: Approval, directory, run_id, *,
         )):
             journal("input_lock", "blocked", reason="invalid_sample_scope")
             pipe.send(("failed", "invalid_sample_scope"))
+            return
+        if identity.is_game:
+            journal("input_lock", "blocked", reason="survival_pause_unverified")
+            pipe.send(("failed", "survival_pause_unverified"))
             return
         windows = WinWindows()
         binding = Binding(windows, identity)
@@ -134,7 +156,9 @@ def _run(pipe, identity: Identity, approval: Approval, directory, run_id, *,
             if guard.state == "locked":
                 pipe.send(("stopped", "input_locked"))
                 break
-            if not pipe.poll(0.01):
+            if not poll_observation(pipe, guard, 0.01):
+                if guard.state == "locked":
+                    break
                 continue
             observation = receive_observation(pipe, guard)
             if observation is None:

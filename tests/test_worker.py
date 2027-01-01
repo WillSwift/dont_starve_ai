@@ -27,7 +27,7 @@ class FakePipe:
 
 @pytest.mark.parametrize("case", ["unavailable", "stop", "parent_closed"])
 def test_worker_closes_without_sending_an_event(case, monkeypatch, tmp_path):
-    identity = Identity(4, 5, 6, r"C:\Steam\dontstarve_steam.exe", 7)
+    identity = Identity(4, 5, 6, "python.exe", 7)
     hotkey = SimpleNamespace(
         ready=case != "unavailable",
         poll=lambda: case == "stop",
@@ -39,7 +39,7 @@ def test_worker_closes_without_sending_an_event(case, monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "monotonic", lambda: 1.0)
     monkeypatch.setattr(win_input, "WinInput", lambda _: object())
     pipe = FakePipe()
-    worker._run(pipe, identity, Approval("tap", 2.0, key=65), tmp_path, "test")
+    worker._run(pipe, identity, Approval("tap", 2.0, key=65), tmp_path, "test", rehearsal_pid=5)
     assert pipe.closed
     journal = (tmp_path / "input-test.jsonl").read_text(encoding="utf-8")
     if case == "unavailable":
@@ -77,3 +77,21 @@ def test_batch_denied_outside_rehearsal_scope(tmp_path, samples, rehearsal_pid):
     worker._run(pipe, identity, Approval("tap", 2, key=65), tmp_path, "test",
                 rehearsal_pid=rehearsal_pid, samples=samples)
     assert pipe.messages == [("failed", "invalid_sample_scope")]
+
+
+@pytest.mark.parametrize("key,ms,game", [(None, 200, True), (65, 501, True), (65, 0, True),
+                                        (65, -10, True), (65, 0.1, True), (66, 100, True),
+                                        (65, 200, False)])
+def test_invalid_held_request_stops_before_backend(tmp_path, key, ms, game):
+    identity = Identity(4, 5, 6, "dontstarve_steam.exe" if game else "python.exe", 7)
+    pipe = FakePipe()
+    worker._run(pipe, identity, Approval("hold", 2, key=key, hold_ms=ms), tmp_path, "test", game_hold=True)
+    assert pipe.messages == [("failed", "invalid_hold_scope")] and pipe.closed
+
+
+@pytest.mark.parametrize("approval", [Approval("tap", 12, key=65), Approval("hold", 12, key=68, hold_ms=200)])
+def test_game_locked_before_loading_input_backend(approval, tmp_path):
+    identity = Identity(4, 5, 6, "dontstarve_steam.exe", 7)
+    pipe = FakePipe()
+    worker._run(pipe, identity, approval, tmp_path, "test", game_hold=approval.action == "hold")
+    assert pipe.messages == [("failed", "survival_pause_unverified")] and pipe.closed

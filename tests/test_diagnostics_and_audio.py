@@ -1,9 +1,10 @@
 import json
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-from dontstarve_ai.audio import AudioBuffer, Endpoint, Loopback
+from dontstarve_ai.audio import AudioBuffer, AudioMonitor, Endpoint, Loopback
 from dontstarve_ai.diagnostics import Benchmark, Journal, write_input_report
 
 
@@ -100,3 +101,42 @@ def test_audio_failure_releases_stream_and_device(cause):
         backend.read()
     backend.close()
     assert calls == ["close", "terminate"]
+
+
+@pytest.mark.parametrize("blocking", [True, False])
+def test_monitor_discards_old_data_and_releases_without_waiting_for_driver(blocking):
+    entered, resume = Event(), Event()
+    endpoint = Endpoint(10, "mix", 48000, 2)
+    buffer = AudioBuffer(endpoint)
+    buffer.accept(bytes(64), 16)
+    calls = []
+
+    def check():
+        entered.set()
+        if blocking:
+            resume.wait(3)
+        raise OSError("endpoint_lost")
+
+    device = SimpleNamespace(open=lambda i: calls.append(i), buffer=buffer, check=check,
+                             close=lambda: calls.append("closed"))
+    now = [1.0]
+    monitor = AudioMonitor(lambda: device, clock=lambda: now[0])
+    try:
+        assert monitor.open(10) == endpoint
+        assert entered.wait(1)
+        if blocking:
+            now[0] += 0.51
+        else:
+            assert monitor.closed.wait(1)
+        with pytest.raises(RuntimeError, match="timeout" if blocking else "endpoint_lost"):
+            monitor.read()
+        assert buffer.drain() == []
+        with pytest.raises(RuntimeError, match="audio_not_open"):
+            monitor.read()
+        with pytest.raises(RuntimeError, match="already_used"):
+            monitor.open(10)
+    finally:
+        resume.set()
+        assert monitor.closed.wait(1)
+        monitor.close()
+    assert calls == [10, "closed"]

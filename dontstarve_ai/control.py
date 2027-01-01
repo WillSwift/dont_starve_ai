@@ -67,6 +67,7 @@ class Guard:
         self.journal = journal
         self.clock = clock
         self.holds_validated = holds_validated
+        self.game_click_ms = 0
         self.state = "observe"
         self.approval: Approval | None = None
         self.frame: Frame | None = None
@@ -191,7 +192,10 @@ class Guard:
                 self._before(request, point)
                 if not self.backend.cursor_at(*point):
                     raise WindowUnavailable("cursor_moved")
-                self._press(request, "mouse", 1, point, 0, cleanup_probe=cleanup_probe)
+                duration = self.game_click_ms if snapshot.identity.is_game else 0
+                if duration not in (0, 70):
+                    raise WindowUnavailable("invalid_click_duration")
+                self._press(request, "mouse", 1, point, duration, cleanup_probe=cleanup_probe)
             elif request.action in {"tap", "hold"}:
                 if request.key is None or not 1 <= request.key <= 254:
                     raise WindowUnavailable("unsupported_key")

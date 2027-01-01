@@ -97,6 +97,9 @@ def _exit_trial(guard, identity, request_id, approval, hotkey, log):
 
 
 def _cleanup_trial(guard, request, hotkey, log):
+    if guard.binding.identity.is_game:
+        guard.stop("cleanup_probe_outside_rehearsal")
+        return False
     # 在 Guard 登记成功按下之后、正常释放之前，注入一次停止故障。
     def interrupt():
         if hotkey.poll():

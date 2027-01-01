@@ -328,7 +328,7 @@ def test_observe_cli_clears_on_focus_loss_and_replay_stops(tmp_path, profile_pat
     assert rows[first_loss]["fields"]["hud.phase"]["value"] is None
     assert rows[first_loss + 1]["fields"]["hud.phase"]["value"] == "day"
     assert all("input" not in row["event"] for row in records)
-    report = json.loads((directory / "report.json").read_text())
+    report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
     assert report["vision"]["processed_frames"] >= 2
 
     intent = tmp_path / "intent.json"

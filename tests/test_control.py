@@ -1,4 +1,6 @@
 from dataclasses import dataclass, replace
+from multiprocessing import get_context
+import os
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -254,6 +256,20 @@ def test_geometry_change_stops_before_input(control):
     assert backend.events == []
 
 
+def test_game_click_releases_once_after_seventy_ms(control):
+    clock, backend, guard, frame, _ = control
+    guard.game_click_ms = 70
+    arm(guard, "click", point=(120, 90))
+    assert guard.execute(Request("click", "click", frame, 1.3, x=120, y=90))
+    clock.time = 1.06
+    guard.tick()
+    assert guard.held
+    clock.time = 1.08
+    guard.tick()
+    guard.tick()
+    assert not guard.held and [event[0] for event in backend.events] == ["move", "down", "up"]
+
+
 def test_hold_expires_and_clears_owned_key(control):
     clock, backend, guard, frame, _ = control
     arm(guard, "hold", key=65, hold_ms=200)
@@ -265,12 +281,79 @@ def test_hold_expires_and_clears_owned_key(control):
     assert guard.held is None
 
 
+@pytest.mark.parametrize("case", ["deadline", "stop", "exit", "duplicate", "missing", "focus", "timeout"])
+def test_held_worker_uses_single_release_or_locks(control, case):
+    clock, backend, guard, frame, records = control
+    arm(guard, "hold", key=65, hold_ms=300)
+    request = Request("one", "hold", frame, 1.4, key=65, hold_ms=300)
+    assert guard.execute(request)
+    hotkey = SimpleNamespace(received=1.0 if case == "stop" else None)
+    guard.stop_requested = lambda: case == "stop"
+
+    def poll(timeout):
+        clock.time += timeout
+        if case == "focus":
+            backend.has_keyboard_focus = False
+        if case == "timeout":
+            clock.time = 1.48
+        return case in {"exit", "duplicate", "missing"}
+
+    def read():
+        if case == "exit":
+            raise EOFError
+        return clock(), None if case == "missing" else frame, request if case == "duplicate" else None, None
+
+    complete = worker.finish_held_action(SimpleNamespace(poll=poll, recv=read), guard, hotkey, frame.snapshot)
+    assert complete == (case == "deadline")
+    assert guard.state == ("armed" if complete else "locked")
+    assert backend.events[0] == ("down", "key", 65)
+    if case == "focus":
+        assert len(backend.events) == 1 and guard.held and guard.cleanup_reported
+    else:
+        assert backend.events[1:] == [("up", "key", 65)] and guard.held is None
+    if case == "exit":
+        assert guard.lock_reason == "parent_exited"
+    if case == "stop":
+        assert any(item[0] == ("emergency_stop", "blocked") for item in records)
+
+
 def test_real_hold_gate(control):
     _, backend, guard, frame, _ = control
     guard.holds_validated = False
     arm(guard, "hold", key=65, hold_ms=200)
     assert not guard.execute(Request("one", "hold", frame, 1.4, key=65, hold_ms=200))
     assert backend.events == []
+
+
+def _isolated_request_client(pipe):
+    pipe.send("ready")
+    if pipe.poll(5) and pipe.recv() == "holding":
+        os._exit(73)
+    pipe.close()
+
+
+def test_real_pipe_disconnect_after_simulated_press(control):
+    """只结束新建的替身请求进程，独立安全循环保留异常清理证据。"""
+    _, backend, guard, frame, records = control
+    context = get_context("spawn")
+    parent, child = context.Pipe()
+    client = context.Process(target=_isolated_request_client, args=(child,))
+    client.start()
+    child.close()
+    try:
+        assert parent.poll(5) and parent.recv() == "ready"
+        arm(guard, "hold", key=65, hold_ms=200)
+        assert guard.execute(Request("exit", "hold", frame, 1.3, key=65, hold_ms=200))
+        parent.send("holding")
+        assert not worker.finish_held_action(parent, guard, SimpleNamespace(received=None), frame.snapshot)
+        assert guard.state == "locked" and guard.lock_reason == "parent_exited"
+        assert backend.events == [("down", "key", 65), ("up", "key", 65)] and not guard.held
+        assert not guard.execute(Request("late", "tap", frame, 1.3, key=65))
+        assert len(backend.events) == 2
+    finally:
+        parent.close()
+        client.join(5)
+    assert client.exitcode == 73
 
 
 def test_physical_key_not_taken(control):
