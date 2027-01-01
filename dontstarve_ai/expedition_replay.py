@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from .action_replay import Event, SampleOrder, trace_events
@@ -35,7 +36,7 @@ class ExpeditionReplay:
         if self.status in {"completed", "stopped"}:
             return
         sample = self.order.accept(event)
-        event = Event(event.at, sample, event.lost)
+        event = replace(event, sample=sample)
         risk = sample.fields.get("risk.level") if sample is not None else None
         if sample is not None and (risk == "near" or self.retreat is not None) and sample.fields.get("world.light") != "lit":
             self._stop(event.at, "danger_without_visible_light")

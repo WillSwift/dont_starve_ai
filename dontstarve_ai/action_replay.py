@@ -75,6 +75,7 @@ class Event:
     sample: Sample | None = None
     lost: str | None = None
     run_id: str | None = None
+    safety_stop: bool = False
 
 
 def trace_events(path: Path):
@@ -108,7 +109,10 @@ def trace_events(path: Path):
                     run_id = row_run
                 if safety_stop:
                     reason = data.get("reason")
-                    yield Event(at, lost=reason if isinstance(reason, str) and reason else "safety_stop", run_id=row_run)
+                    yield Event(
+                        at, lost=reason if isinstance(reason, str) and reason else "safety_stop",
+                        run_id=row_run, safety_stop=True,
+                    )
                 elif event != "vision":
                     yield Event(at, run_id=row_run)
                 elif status == "observed":
@@ -204,6 +208,9 @@ class ActionReplay:
     def consume(self, event: Event) -> None:
         if self.status in {"confirmed", "stopped"}:
             return
+        if event.safety_stop:
+            self._stop(event.at, "safety_stop", evidence=event.lost)
+            return
         sample = self.sample_order.accept(event)
         if not self.started:
             if sample is None or sample.frame_id != self.start_frame:
@@ -270,7 +277,8 @@ class ActionReplay:
         self._record("stopped", now, reason=reason, **details)
 
     def _record(self, event: str, at: float, **details) -> None:
-        self.events.append({"event": event, "monotonic": at, "attempt": self.attempt.number, **details})
+        attempt = self.attempt.number if self.attempt is not None else None
+        self.events.append({"event": event, "monotonic": at, "attempt": attempt, **details})
 
     def report(self) -> dict:
         pending_reason = {

@@ -170,3 +170,20 @@ def test_replay_rejects_ambiguous_or_nonfinite_json_observations(tmp_path, capsy
     assert cli.main(args) == 1
     output = capsys.readouterr()
     assert expected in output.err and "第 2 行" in output.err and not output.out
+
+
+@pytest.mark.parametrize("prior", [False, True])
+def test_emergency_stop_prevents_dispatch_or_confirmation(tmp_path, capsys, prior):
+    evidence = [
+        {"event": "safety", "result": "stopped", "reason": "emergency_stop", "monotonic": 0.25},
+        visual(0.5, "eligible", "empty"),
+        visual(0.75, "effect", "twigs"),
+    ]
+    if prior:
+        evidence.insert(0, visual(0, "issued", "empty"))
+    assert cli.main(paths(tmp_path, evidence)) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["reason"]) == ("stopped", "safety_stop")
+    assert result["attempts"] == int(prior)
+    assert result["events"][-1]["evidence"] == "emergency_stop"
+    assert all(row["event"] != "confirmed" for row in result["events"])
